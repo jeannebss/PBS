@@ -1,0 +1,24 @@
+# Build
+build/
+cmake-build-*/
+out/
+*.o
+*.obj
+*.exe
+*.a
+*.lib
+
+# IDE
+.vscode/
+.idea/
+.vs/
+*.swp
+.DS_Store
+
+# Simulation
+export/
+frames/
+*.ply
+*.vtk
+*.mp4
+imgui.ini
