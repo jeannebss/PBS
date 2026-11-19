@@ -26,9 +26,10 @@ struct Kernel {
 
 	//pressure force
 	Eigen::Vector3d DWp(const Eigen::Vector3d& r) const {
-		if (r.norm() < 1e-9)
+		double rn = r.norm();
+		if (rn < 1e-9 || rn >= h)
 			return Eigen::Vector3d::Zero();
-		return (r.norm() < h) ? cDWp * std::pow(h - r.norm(), 2) * r / r.norm() : Eigen::Vector3d::Zero();
+		return cDWp * (h - rn) * (h - rn) * r / rn;
 	}
 
 	//viscosity force
