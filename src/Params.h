@@ -4,6 +4,7 @@
 
 struct Params {
     double dt = 0.002;
+    int dim = 2;
 
     // water
     double rho0   = 1000.0;
