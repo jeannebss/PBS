@@ -1,10 +1,10 @@
 #include "SPHSolver.h"
 
-SPH::SPH(const Params& P) : kernel(P.re(), P.dim), P(P) {
+SPH::SPH(const Params& P, WaterParticles& water) : kernel(P.re(), P.dim), P(P), water(water) {
 
 }
 
-void SPH::computeDensities(WaterParticles& water) {
+void SPH::computeDensities() {
     double mass = P.mass();
     for (size_t i = 0;i < water.size();++i) {
         double density = 0;
@@ -15,11 +15,21 @@ void SPH::computeDensities(WaterParticles& water) {
         water.p[i] = 0;
         if (density >= P.rho0)
             water.p[i] = P.gasK * (density - P.rho0);
+        if (density < P.rhoIso())
+            water.type[i] = PType::Isolated;
+        else if (density < P.rhoSur())
+            water.type[i] = PType::Surface;
+        else
+            water.type[i] = PType::Main;
     }
 }
 
-void SPH::computeAccelerations(WaterParticles& water) {
+void SPH::computeAccelerations() {
     double mass = P.mass();
+
+    double Dp = P.spacing;
+    double Vp = M_PI * Dp * Dp * Dp / 6;
+
     for (size_t i = 0;i < water.size();++i) {
         Eigen::Vector3d gradP = Eigen::Vector3d::Zero();
         Eigen::Vector3d lapU  = Eigen::Vector3d::Zero();
@@ -28,13 +38,43 @@ void SPH::computeAccelerations(WaterParticles& water) {
             gradP += mass * (water.p[i] + water.p[j]) / (2 * water.rho[j]) * kernel.DWp(rij);
             lapU  += mass * (water.v[j] - water.v[i]) / water.rho[j] * kernel.DWv(rij);
         }
-        water.a[i] += -gradP / water.rho[i] + P.nu * lapU + P.gravity;
+        Eigen::Vector3d Fair = -0.5 * M_PI * (Dp / 2) * (Dp / 2) * P.rhoAir * P.Cr
+                               * water.v[i].norm() * water.v[i];
+
+        Eigen::Vector3d f = P.gravity + Fair / (P.rho0 * Vp);
+        water.a[i] += -gradP / water.rho[i] + P.nu * lapU + f;
     }
 }
 
-void SPH::integrate(WaterParticles& water) {
+void SPH::integrate() {
     for (size_t i = 0;i < water.size();++i) {
         water.v[i] += water.a[i] * P.dt;
         water.x[i] += water.v[i] * P.dt;
     }
+}
+
+void SPH::handleBoundaries() {
+    for (size_t i = 0; i < water.size(); ++i) {
+        for (int dim = 0; dim < P.dim; ++dim) {
+            if (water.x[i][dim] < P.boxMin[dim]) {
+                water.x[i][dim] = P.boxMin[dim];
+                if (water.v[i][dim] < 0)
+                    water.v[i][dim] *= -P.wallDamping;
+            }
+            else if (water.x[i][dim] > P.boxMax[dim]) {
+                water.x[i][dim] = P.boxMax[dim];
+                if (water.v[i][dim] > 0)
+                    water.v[i][dim] *= -P.wallDamping;
+            }
+        }
+    }
+}
+
+void SPH::step() {
+    for (size_t i = 0; i < water.size(); ++i)
+        water.a[i] = Eigen::Vector3d::Zero();
+    computeDensities();
+    computeAccelerations();
+    integrate();
+    handleBoundaries();
 }

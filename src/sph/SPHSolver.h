@@ -5,12 +5,16 @@
 
 class SPH{
     public:
-        SPH(const Params& P);
-        void computeDensities(WaterParticles& water);
-        void computeAccelerations(WaterParticles& water);
-        void integrate(WaterParticles& water);
+        SPH(const Params& P, WaterParticles& water);
+        void step();
 
     private:
         Kernel kernel;
         Params P;
+        WaterParticles& water;
+
+        void computeDensities();
+        void computeAccelerations();
+        void integrate();
+        void handleBoundaries();
 };

@@ -16,6 +16,12 @@ struct Params {
 
     double alphaSur = 0.79;
     double alphaIso = 0.45;
+    double rhoSur()   const { return alphaSur * rho0; }
+    double rhoIso()   const { return alphaIso * rho0; }
+
+    Eigen::Vector3d boxMin{0.0, 0.0, 0.0};
+    Eigen::Vector3d boxMax{4.0, 4.0, 4.0};
+    double wallDamping = 0.5;
 
     //spray
     double Cr = 0.5;
