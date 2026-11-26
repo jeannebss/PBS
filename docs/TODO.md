@@ -9,16 +9,16 @@ Equation and figure numbers refer to `docs/paper.pdf`.
 
 ## Jeanne: water (SPH)
 **By 24.11 (2D)**
-- [ ] Choose the pressure model: state equation (Eq. 14) or density constraints; tell Adrien the time step it needs
-- [ ] SPH solver: density, pressure, viscosity, gravity
+- [x] Choose the pressure model: state equation (Eq. 14), clamped; needs dt ≤ 0.001 (limit 0.4 h / sqrt(gasK) ≈ 0.0013) → tell Adrien
+- [x] SPH solver: density, pressure, viscosity, gravity
 - [ ] Injection at the lip, removal at the basin
-- [ ] Classify particles as main / surface / isolated (Eqs. 1–3)
-- [ ] Collisions with basin, wall and rock (box first, then shared terrain)
+- [x] Classify particles as main / surface / isolated (Eqs. 1–3)
+- [ ] Collisions with basin, wall and rock (box first, then shared terrain) — box done
 
 **By 15.12**
 - [ ] Spatial hash neighbour search
 - [ ] 3D
-- [ ] Air resistance on water (Eqs. 15–16)
+- [x] Air resistance on water (Eqs. 15–16)
 - [ ] Tune water parameters
 
 ## Oskar: cloud (Stable Fluids)

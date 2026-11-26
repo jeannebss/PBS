@@ -1,5 +1,5 @@
 #pragma once
-#define _USE_MATH_DEFINES
+#include <numbers>
 #include <cmath>
 #include <Eigen/Dense>
 
@@ -8,14 +8,15 @@ struct Kernel {
 	double cWd, cDWp, cDWv;
 
 	Kernel(double h, int dim) : h(h) {
+		double pi = std::numbers::pi;
 		if (dim == 2) {
-			cWd  = 4 / (M_PI * std::pow(h, 8));
-			cDWp = -30 / (M_PI * std::pow(h, 5));
-			cDWv = 40 / (M_PI * std::pow(h, 5));
+			cWd  = 4 / ( pi * std::pow(h, 8));
+			cDWp = -30 / (pi * std::pow(h, 5));
+			cDWv = 40 / (pi * std::pow(h, 5));
 		} else {
-			cWd  = 315 / (64 * M_PI * std::pow(h, 9));
-			cDWp = -45 / (M_PI * std::pow(h, 6));
-			cDWv = 45 / (M_PI * std::pow(h, 6));
+			cWd  = 315 / (64 * pi * std::pow(h, 9));
+			cDWp = -45 / (pi * std::pow(h, 6));
+			cDWv = 45 / (pi * std::pow(h, 6));
 		}
 	}
 

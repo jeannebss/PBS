@@ -28,7 +28,7 @@ void SPH::computeAccelerations() {
     double mass = P.mass();
 
     double Dp = P.spacing;
-    double Vp = M_PI * Dp * Dp * Dp / 6;
+    double Vp = std::numbers::pi * Dp * Dp * Dp / 6;
 
     for (size_t i = 0;i < water.size();++i) {
         Eigen::Vector3d gradP = Eigen::Vector3d::Zero();
@@ -38,7 +38,7 @@ void SPH::computeAccelerations() {
             gradP += mass * (water.p[i] + water.p[j]) / (2 * water.rho[j]) * kernel.DWp(rij);
             lapU  += mass * (water.v[j] - water.v[i]) / water.rho[j] * kernel.DWv(rij);
         }
-        Eigen::Vector3d Fair = -0.5 * M_PI * (Dp / 2) * (Dp / 2) * P.rhoAir * P.Cr
+        Eigen::Vector3d Fair = -0.5 * std::numbers::pi * (Dp / 2) * (Dp / 2) * P.rhoAir * P.Cr
                                * water.v[i].norm() * water.v[i];
 
         Eigen::Vector3d f = P.gravity + Fair / (P.rho0 * Vp);

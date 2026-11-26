@@ -9,7 +9,7 @@ struct Params {
     // water
     double rho0   = 1000.0;
     double gasK   = 1000.0;
-    double nu     = 0.01;
+    double nu     = 0.05;
     double spacing = 0.05;
     double re()   const { return 2.0 * spacing; }
     double mass() const { return rho0 * (dim == 2 ? spacing * spacing : spacing * spacing * spacing); }
