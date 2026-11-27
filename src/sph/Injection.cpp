@@ -1,4 +1,5 @@
 #include "Injection.h"
+#include <algorithm>
 
 Injector::Injector(const Params& P, WaterParticles& water, const Scene& scene)
     : P(P), water(water), scene(scene) {
@@ -35,6 +36,22 @@ void Injector::prefill() {
             water.addParticle(pos, P.flowVelocity);
         }
     }
+}
+
+size_t Injector::drainBasin() {
+    if (water.size() <= P.maxParticles) return 0;
+
+    std::vector<std::pair<double, size_t>> basin;
+    for (size_t i = 0; i < water.size(); ++i)
+        if (water.x[i].x() > scene.cliffEdgeX()) basin.push_back({water.x[i].y(), i});
+
+    std::sort(basin.begin(), basin.end());
+
+    size_t excess = std::min(water.size() - P.maxParticles, basin.size());
+    std::vector<bool> keep(water.size(), true);
+    for (size_t k = 0; k < excess; ++k) keep[basin[k].second] = false;
+    water.removeParticles(keep);
+    return excess;
 }
 
 void Injector::injectColumn() {

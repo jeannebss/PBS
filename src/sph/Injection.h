@@ -9,6 +9,7 @@ class Injector {
         void step();
         void holdInlet();
         void prefill();
+        size_t drainBasin();
 
     private:
         const Params& P;
