@@ -1,6 +1,7 @@
 #pragma once
 #include <Eigen/Dense>
 #include <vector>
+#include <cassert> 
 
 enum class PType { Main, Surface, Isolated };
 
@@ -19,6 +20,33 @@ struct WaterParticles {
         rho.push_back(0.0);
         p.push_back(0.0);
         type.push_back(t);
+    }
+    void removeParticles(const std::vector<bool>& keep) {
+        assert(v.size() == x.size());
+        assert(a.size() == x.size());
+        assert(rho.size() == x.size());
+        assert(p.size() == x.size());
+        assert(type.size() == x.size());
+        assert(keep.size() == x.size());
+
+        size_t write = 0;
+        for (size_t read = 0; read < x.size(); ++read) {
+            if (keep[read]) {
+                x[write] = x[read];
+                v[write] = v[read];
+                a[write] = a[read];
+                rho[write] = rho[read];
+                p[write] = p[read];
+                type[write] = type[read];
+                write += 1;
+            }
+        }
+        x.resize(write);
+        v.resize(write);
+        a.resize(write);
+        rho.resize(write);
+        p.resize(write);
+        type.resize(write);
     }
 };
 

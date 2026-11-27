@@ -11,12 +11,14 @@ Equation and figure numbers refer to `docs/paper.pdf`.
 **By 24.11 (2D)**
 - [x] Choose the pressure model: state equation (Eq. 14), clamped; needs dt ≤ 0.001 (limit 0.4 h / sqrt(gasK) ≈ 0.0013) → tell Adrien
 - [x] SPH solver: density, pressure, viscosity, gravity
-- [ ] Injection at the lip, removal at the basin
+- [x] Injection at the lip (column emitter + inlet zone with imposed velocity + prefill), removal at the basin (particle cap, lowest basin particles removed)
 - [x] Classify particles as main / surface / isolated (Eqs. 1–3)
-- [ ] Collisions with basin, wall and rock (box first, then shared terrain) — box done
+- [ ] Collisions with basin, wall and rock (box first, then shared terrain) — box done; solver calls `Scene::collide` (stub until Adrien's terrain)
+- [ ] Prefill follows the terrain surface (currently flat)
 
 **By 15.12**
-- [ ] Spatial hash neighbour search
+- [ ] Spatial hash neighbour search (O(n²) loops get slow above ~300 particles)
+- [ ] OpenMP on the density / acceleration loops
 - [ ] 3D
 - [x] Air resistance on water (Eqs. 15–16)
 - [ ] Tune water parameters

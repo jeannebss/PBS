@@ -1,6 +1,7 @@
 #include "SPHSolver.h"
 
-SPH::SPH(const Params& P, WaterParticles& water) : kernel(P.re(), P.dim), P(P), water(water) {
+SPH::SPH(const Params& P, WaterParticles& water, const Scene& scene)
+    : kernel(P.re(), P.dim), P(P), water(water), scene(scene) {
 
 }
 
@@ -68,6 +69,7 @@ void SPH::handleBoundaries() {
             }
         }
     }
+    scene.collide(water, P.wallDamping);
 }
 
 void SPH::step() {
