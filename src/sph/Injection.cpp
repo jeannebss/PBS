@@ -1,6 +1,7 @@
 #include "Injection.h"
 
-Injector::Injector(const Params& P, WaterParticles& water) : P(P), water(water) {
+Injector::Injector(const Params& P, WaterParticles& water, const Scene& scene)
+    : P(P), water(water), scene(scene) {
     injectDt = P.flowColumnGap * P.spacing / P.flowVelocity.norm();
     clock = injectDt;
 }
@@ -28,7 +29,7 @@ void Injector::prefill() {
     double xStart = P.flowPos.x() + P.flowColumnGap * P.spacing;
     double xEnd   = P.flowPos.x() + P.flowPrefillLength;
     for (double x = xStart; x <= xEnd; x += P.spacing) {
-        double baseY = P.flowPos.y();   // TODO: sit on the terrain surface below x (from the Scene)
+        double baseY = scene.surfaceY(x) + 0.5 * P.spacing;
         for (int i = 0; i < P.flowParticleNumber; ++i) {
             Eigen::Vector3d pos(x, baseY + i * P.spacing, P.flowPos.z());
             water.addParticle(pos, P.flowVelocity);

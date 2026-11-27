@@ -13,8 +13,8 @@ Equation and figure numbers refer to `docs/paper.pdf`.
 - [x] SPH solver: density, pressure, viscosity, gravity
 - [x] Injection at the lip (column emitter + inlet zone with imposed velocity + prefill), removal at the basin (particle cap, lowest basin particles removed)
 - [x] Classify particles as main / surface / isolated (Eqs. 1–3)
-- [ ] Collisions with basin, wall and rock (box first, then shared terrain) — box done; solver calls `Scene::collide` (stub until Adrien's terrain)
-- [ ] Prefill follows the terrain surface (currently flat)
+- [ ] Collisions with basin, wall and rock (box first, then shared terrain) — box done; terrain response done in `SPH::handleBoundaries` using `Scene::insideSolid` (stub until Adrien's terrain)
+- [x] Prefill follows the terrain surface (`Scene::surfaceY`, skeleton until Adrien's terrain)
 
 **By 15.12**
 - [ ] Spatial hash neighbour search (O(n²) loops get slow above ~300 particles)

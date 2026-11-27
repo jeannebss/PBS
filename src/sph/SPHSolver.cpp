@@ -68,8 +68,17 @@ void SPH::handleBoundaries() {
                     water.v[i][dim] *= -P.wallDamping;
             }
         }
+
+        // terrain: push the particle back to the closest surface point,
+        // reflect the normal velocity with damping, keep the tangential one
+        Eigen::Vector3d closest, normal;
+        if (scene.insideSolid(water.x[i], closest, normal)) {
+            water.x[i] = closest;
+            double vn = water.v[i].dot(normal);
+            if (vn < 0)
+                water.v[i] -= (1 + P.wallDamping) * vn * normal;   // v_n -> -wallDamping * v_n
+        }
     }
-    scene.collide(water, P.wallDamping);
 }
 
 void SPH::step() {
