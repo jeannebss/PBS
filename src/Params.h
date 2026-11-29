@@ -41,6 +41,8 @@ struct Params {
     double beta = 500.0;
     int nx = 40, ny = 40, nz = 1;
     double gridH = 0.1;
+    double cloudBuoyancy = 0.002;
+    double cloudLifetime = 3.0;
 
     Eigen::Vector3d gravity{0, -9.81, 0};
 };
