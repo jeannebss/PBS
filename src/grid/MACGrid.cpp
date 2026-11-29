@@ -16,8 +16,7 @@ const Eigen::Vector3d kOffsetCell(0.5, 0.5, 0.5); // cell centres
 
 template <typename Fn>
 void MACGrid::forEachFace(int axis, Fn &&fn) const {
-    // (di, dj, dk) is one step along the axis; the array has one more entry
-    // along it than there are cells.
+    // (di, dj, dk) is one step along the axis
     const int di = axis == 0, dj = axis == 1, dk = axis == 2;
     for (int k = 0; k < n_z + dk; ++k)
         for (int j = 0; j < n_y + dj; ++j)
@@ -57,7 +56,7 @@ void MACGrid::splatSpray(const SprayParticles &s) {
     for (size_t d = 0; d < s.size(); d++) {
         const Eigen::Vector3d g = s.x[d] / m_cellSize;
 
-        // Skip droplets outside the grid; written as !(inside) so NaN is skipped too.
+        // Skip droplets outside the grid
         if (!(g.x() >= 0.0 && g.x() < n_x && g.y() >= 0.0 && g.y() < n_y && g.z() >= 0.0 && g.z() < n_z))
             continue;
 
@@ -106,11 +105,11 @@ void MACGrid::applySources(const Params &P) {
     }
 
     // Each face takes the mean velocity of the droplets in its two cells.
-    const double a = 1.0;  // blend factor; 1 = the paper. Move to Params later.
+    const double a = 1.0;  // blend factor is 1 in the paper
     for (int axis = 0; axis < 3; ++axis) {
         Field3 &f = velocity(axis);
         forEachFace(axis, [&](const Face &face) {
-            // Only Fluid cells count: Outflow cells hold no droplets.
+            // Only Fluid cells count
             int n = 0;
             double sum = 0.0;
             if (face.low == CellType::Fluid) {
@@ -122,7 +121,7 @@ void MACGrid::applySources(const Params &P) {
                 sum += m_spraySum(face.i, face.j, face.k)[axis];
             }
             if (n == 0)
-                return;  // no droplets nearby: keep the velocity
+                return; // no droplets nearby
 
             double &u = f(face.i, face.j, face.k);
             u = (1 - a) * u + a * sum / n;
@@ -131,8 +130,7 @@ void MACGrid::applySources(const Params &P) {
 }
 
 void MACGrid::addForces(const Params &P) {
-    // Stand-in buoyancy until Eqs. 30-31 (docs/TODO.md): dense cloud rises.
-    // No plain gravity on the air: only density differences should move it.
+    // Stand-in buoyancy until Eqs. 30-31 (docs/TODO.md): dense cloud rises
     forEachFace(1, [&](const Face &face) {
         const double dLow = face.low == CellType::Fluid ? m_density(face.li, face.lj, face.lk) : 0.0;
         const double dHigh = face.high == CellType::Fluid ? m_density(face.i, face.j, face.k) : 0.0;
@@ -141,8 +139,6 @@ void MACGrid::addForces(const Params &P) {
 }
 
 void MACGrid::advectVelocity(double dt) {
-    // Semi-Lagrangian (Stam), stable for any dt. Reads the old arrays, writes
-    // the m_*New ones, then swaps.
     auto advect = [&](const Field3 &f, Field3 &fNew, const Eigen::Vector3d &offset, int axis) {
         forEachFace(axis, [&](const Face &face) {
             const Eigen::Vector3d X = (Eigen::Vector3d(face.i, face.j, face.k) + offset) * m_cellSize;
@@ -160,7 +156,7 @@ void MACGrid::advectVelocity(double dt) {
 
 void MACGrid::diffuseVelocity(double dt) {
     // Left empty: air viscosity is negligible next to the smoothing of
-    // semi-Lagrangian advection at this resolution.
+    // semi-Lagrangian advection at this resolution
     (void)dt;
 }
 
@@ -221,8 +217,7 @@ void MACGrid::buildPressureMatrix() {
                     if (type == CellType::Fluid)
                         triplets.emplace_back(row, m_pressureRow[m_pressure.index(ni, nj, nk)], -1.0);
                 }
-                // A cell walled in on all sides (N == 0) has no divergence;
-                // 1 on the diagonal gives it p = 0 instead of a singular row.
+                // A cell walled in on all sides (N == 0) has no divergence
                 triplets.emplace_back(row, row, static_cast<double>(std::max(N, 1)));
             }
 
@@ -247,7 +242,7 @@ void MACGrid::solvePressure(const Params &P) {
     if (nUnknowns == 0)
         return;
 
-    // Lower | Upper: use the full matrix (multithreaded when built with OpenMP).
+    // Solve with conjugate gradient
     Eigen::ConjugateGradient<Eigen::SparseMatrix<double>, Eigen::Lower | Eigen::Upper> cg;
     cg.setMaxIterations(m_pressureIterations);
     cg.setTolerance(m_pressureTolerance);
@@ -260,8 +255,8 @@ void MACGrid::solvePressure(const Params &P) {
 }
 
 void MACGrid::subtractPressureGradient(const Params &P) {
-    // Step 6: u4 = u3 - (dt / rho) grad p. Outflow cells have p = 0, so air can
-    // leave.
+    // Step 6: u4 = u3 - (dt / rho) grad p
+    // Outflow cells have p = 0, so air can leave
     const double scale = P.dt / (P.rhoAir * m_cellSize);
     for (int axis = 0; axis < 3; ++axis) {
         Field3 &f = velocity(axis);
