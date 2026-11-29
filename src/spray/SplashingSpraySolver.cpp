@@ -45,8 +45,17 @@ void SplashingSpraySolver::integrateSpray() {
             (P.rho0 * volume);
 
         sprayParticles.v[i] += (buoyancy + dragAcceleration) * P.dt;
+        Eigen::Vector3d from = sprayParticles.x[i];
         sprayParticles.x[i] += sprayParticles.v[i] * P.dt;
-        handleSceneCollision(i);
+        Eigen::Vector3d closest, normal;
+        if (scene.segmentIntersectsSolid(from, sprayParticles.x[i], closest, normal)) {
+            sprayParticles.x[i] = closest;
+            double vn = sprayParticles.v[i].dot(normal);
+            if (vn < 0.0)
+                sprayParticles.v[i] -= (1.0 + P.wallDamping) * vn * normal;
+        } else {
+            handleSceneCollision(i);
+        }
     }
 }
 

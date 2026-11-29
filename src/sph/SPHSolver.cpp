@@ -50,7 +50,15 @@ void SPH::computeAccelerations() {
 void SPH::integrate() {
     for (size_t i = 0;i < water.size();++i) {
         water.v[i] += water.a[i] * P.dt;
+        Eigen::Vector3d from = water.x[i];
         water.x[i] += water.v[i] * P.dt;
+        Eigen::Vector3d closest, normal;
+        if (scene.segmentIntersectsSolid(from, water.x[i], closest, normal)) {
+            water.x[i] = closest;
+            double vn = water.v[i].dot(normal);
+            if (vn < 0.0)
+                water.v[i] -= (1.0 + P.wallDamping) * vn * normal;
+        }
     }
 }
 

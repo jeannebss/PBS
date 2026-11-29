@@ -1,7 +1,6 @@
 #include "polyscope/polyscope.h"
 #include "polyscope/point_cloud.h"
 #include "polyscope/surface_mesh.h"
-#include "polyscope/volume_grid.h"
 
 #include "sim/Simulation.h"
 #include <cmath>
@@ -86,32 +85,36 @@ int main() {
 
     registerTerrain();
 
-    glm::vec3 gridLow{
-        static_cast<float>(P.boxMin.x()),
-        static_cast<float>(P.boxMin.y()),
-        -0.04f};
-    glm::vec3 gridHigh{
-        static_cast<float>(P.boxMax.x()),
-        static_cast<float>(P.boxMax.y()),
-        0.04f};
-    auto* psGrid = polyscope::registerVolumeGrid(
-        "spray cloud",
-        {static_cast<uint32_t>(P.nx + 1),
-         static_cast<uint32_t>(P.ny + 1),
-         2u},
-        gridLow,
-        gridHigh);
-    psGrid->setColor(glm::vec3(0.55f, 0.78f, 1.0f));
-    psGrid->setMaterial("wax");
+    std::vector<glm::vec3> cloudPoints;
+    cloudPoints.reserve(static_cast<size_t>(P.nx) * P.ny * P.nz);
+    for (int k = 0; k < P.nz; ++k) {
+        for (int j = 0; j < P.ny; ++j) {
+            for (int i = 0; i < P.nx; ++i) {
+                cloudPoints.push_back(glm::vec3(
+                    static_cast<float>((i + 0.5) * P.gridH),
+                    static_cast<float>((j + 0.5) * P.gridH),
+                    static_cast<float>((k + 0.5) * P.gridH)));
+            }
+        }
+    }
 
-    std::vector<float> cloudDensity(
-        static_cast<size_t>(P.nx) * P.ny * P.nz, 0.0f);
+    std::vector<float> cloudDensity(cloudPoints.size(), 0.0f);
+    std::vector<float> cloudOpacity(cloudPoints.size(), 0.0f);
+    auto* cloudCloud =
+        polyscope::registerPointCloud("spray cloud", cloudPoints);
+    cloudCloud->setPointRadius(P.gridH * 0.45, false);
+    cloudCloud->setPointColor(glm::vec3(0.65f, 0.82f, 1.0f));
+    cloudCloud->setMaterial("wax");
+
     auto* cloudQuantity =
-        psGrid->addCellScalarQuantity("cloud density", cloudDensity);
+        cloudCloud->addScalarQuantity("cloud density", cloudDensity);
     cloudQuantity->setEnabled(true);
     cloudQuantity->setColorMap("coolwarm");
-    cloudQuantity->setMapRange({0.0, 1.0});
-    cloudQuantity->setGridcubeVizEnabled(true);
+
+    auto* opacityQuantity =
+        cloudCloud->addScalarQuantity("cloud opacity", cloudOpacity);
+    opacityQuantity->setEnabled(false);
+    cloudCloud->setTransparencyQuantity(opacityQuantity);
 
     bool running = true;
     bool stepRequested = false;
@@ -123,6 +126,7 @@ int main() {
     float uiAirDensity = static_cast<float>(P.rhoAir);
     float uiSprayLifetime = static_cast<float>(P.sprayLifetime);
     float uiCloudBuoyancy = static_cast<float>(P.cloudBuoyancy);
+    float cloudOpacityScale = static_cast<float>(P.beta);
 
     polyscope::state::userCallback = [&]() {
         ImGui::Checkbox("Running", &running);
@@ -136,6 +140,7 @@ int main() {
         ImGui::SliderFloat("Air density", &uiAirDensity, 0.0f, 3.0f);
         ImGui::SliderFloat("Spray lifetime", &uiSprayLifetime, 0.1f, 5.0f);
         ImGui::SliderFloat("Cloud buoyancy", &uiCloudBuoyancy, 0.0f, 0.02f);
+        ImGui::SliderFloat("Cloud density scale", &cloudOpacityScale, 1.0f, 2000.0f);
         P.dt = uiDt;
         P.gravity.y() = uiGravityY;
         P.nu = uiNu;
@@ -182,12 +187,21 @@ int main() {
 
         const std::vector<double>& density = grid.density();
         cloudDensity.resize(density.size());
+        cloudOpacity.resize(density.size());
         for (size_t i = 0; i < density.size(); ++i) {
-            cloudDensity[i] = static_cast<float>(density[i]);
+            const float normalized =
+                std::clamp(static_cast<float>(density[i]) / cloudOpacityScale,
+                           0.0f, 1.0f);
+            cloudDensity[i] = normalized;
+            cloudOpacity[i] = normalized;
         }
         cloudQuantity->values.ensureHostBufferAllocated();
         cloudQuantity->values.data = cloudDensity;
         cloudQuantity->values.markHostBufferUpdated();
+
+        opacityQuantity->values.ensureHostBufferAllocated();
+        opacityQuantity->values.data = cloudOpacity;
+        opacityQuantity->values.markHostBufferUpdated();
     };
 
     polyscope::show();

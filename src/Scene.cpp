@@ -17,23 +17,14 @@ double basinFloorSdf(const Eigen::Vector3d& x) {
 }
 
 double cliffSdf(const Eigen::Vector3d& x) {
-    const bool outsideRight = x.x() > kCliffEdgeX;
-    const double dx = outsideRight ? x.x() - kCliffEdgeX : 0.0;
-
-    double dy = 0.0;
-    if (x.y() < kBasinFloorY) {
-        dy = kBasinFloorY - x.y();
-    } else if (x.y() > kCliffTopY) {
-        dy = x.y() - kCliffTopY;
-    }
-
-    if (outsideRight || dy > 0.0) {
-        return std::sqrt(dx * dx + dy * dy);
-    }
-
-    return -std::min({kCliffEdgeX - x.x(),
-                      x.y() - kBasinFloorY,
-                      kCliffTopY - x.y()});
+    const Eigen::Vector2d center(0.5, 1.6);
+    const Eigen::Vector2d halfSize(0.5, 1.4);
+    Eigen::Vector2d point(x.x() - center.x(), x.y() - center.y());
+    Eigen::Vector2d q = point.cwiseAbs() - halfSize;
+    Eigen::Vector2d outside = q.cwiseMax(0.0);
+    const double outsideDistance = outside.norm();
+    const double insideDistance = std::min(std::max(q.x(), q.y()), 0.0);
+    return outsideDistance + insideDistance;
 }
 
 double rockSdf(const Eigen::Vector3d& x) {
@@ -89,4 +80,64 @@ bool Scene::insideSolid(const Eigen::Vector3d& x,
 
     closest = x - signedDistance * normal;
     return true;
+}
+
+bool Scene::segmentIntersectsSolid(const Eigen::Vector3d& from,
+                                   const Eigen::Vector3d& to,
+                                   Eigen::Vector3d& closest,
+                                   Eigen::Vector3d& normal) const {
+    Eigen::Vector3d ignoredClosest;
+    Eigen::Vector3d ignoredNormal;
+
+    const bool fromInside = insideSolid(from, ignoredClosest, ignoredNormal);
+    if (fromInside) {
+        Eigen::Vector3d inside = from;
+        Eigen::Vector3d outside = to;
+        if (!insideSolid(to, ignoredClosest, ignoredNormal)) {
+            for (int iteration = 0; iteration < 20; ++iteration) {
+                const Eigen::Vector3d midpoint = 0.5 * (inside + outside);
+                if (insideSolid(midpoint, ignoredClosest, ignoredNormal)) {
+                    inside = midpoint;
+                } else {
+                    outside = midpoint;
+                }
+            }
+            return insideSolid(inside, closest, normal);
+        }
+        return insideSolid(to, closest, normal);
+    }
+
+    Eigen::Vector3d outside = from;
+    Eigen::Vector3d previous = from;
+    bool previousInside = false;
+
+    for (int sample = 1; sample <= 32; ++sample) {
+        const double t = static_cast<double>(sample) / 32.0;
+        Eigen::Vector3d point = from + t * (to - from);
+        Eigen::Vector3d sampleClosest;
+        Eigen::Vector3d sampleNormal;
+        const bool pointInside =
+            insideSolid(point, sampleClosest, sampleNormal);
+
+        if (pointInside) {
+            Eigen::Vector3d inside = point;
+            for (int iteration = 0; iteration < 20; ++iteration) {
+                const Eigen::Vector3d midpoint = 0.5 * (outside + inside);
+                if (insideSolid(midpoint, ignoredClosest, ignoredNormal)) {
+                    inside = midpoint;
+                } else {
+                    outside = midpoint;
+                }
+            }
+            return insideSolid(inside, closest, normal);
+        }
+
+        previous = point;
+        previousInside = pointInside;
+        outside = point;
+    }
+
+    (void)previousInside;
+    (void)previous;
+    return false;
 }
