@@ -25,11 +25,11 @@ Equation and figure numbers refer to `docs/paper.pdf`.
 
 ## Oskar: cloud (Stable Fluids)
 **By 24.11 (2D)**
-- [ ] MAC grid and `sampleVelocity`
-- [ ] Stable Fluids: forces, advection, viscosity, pressure projection
-- [ ] Cloud density field: advection, lifetime, outflow at the domain edge
-- [ ] `splatSpray`: cloud density and velocity from spray (Eq. 20)
-- [ ] Wall and rock as solid cells (box first, then shared terrain)
+- [x] MAC grid and `sampleVelocity`
+- [x] Stable Fluids: forces, advection, viscosity, pressure projection
+- [x] Cloud density field: advection, lifetime, outflow at the domain edge
+- [x] `splatSpray`: cloud density and velocity from spray (Eq. 20)
+- [x] Wall and rock as solid cells (box first, then shared terrain)
 
 **By 15.12**
 - [ ] 3D with a fast enough pressure solve

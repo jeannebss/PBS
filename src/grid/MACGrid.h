@@ -113,6 +113,16 @@ protected:
         Outflow,  // outside an open side: ambient air at pressure 0
     };
 
+    // Entry (i, j, k) of m_x, m_y or m_z: the face between the cell "low" at
+    // (li, lj, lk) = (i, j, k) - e_axis and the cell "high" at (i, j, k).
+    struct Face {
+        int i, j, k;
+        int li, lj, lk;
+        CellType low, high;
+        // No flow through a face that touches a Solid cell.
+        bool isWall() const { return low == CellType::Solid || high == CellType::Solid; }
+    };
+
     // ---- Solver steps, called by step() in this order ----
 
     // Step 1 (Eq. 20): cloud density from the droplet count, and the initial
@@ -146,9 +156,9 @@ protected:
     void advectDensity(const Params& P);
 
     // Sets the velocity to zero on every face that touches a Solid cell (the
-    // terrain, the ground, and the front and back walls in 2D). Called by
-    // setSolids() and in step() just before the projection, which must see no
-    // flow through walls.
+    // terrain, the ground, and the front and back walls in 2D). The solver
+    // steps write every face, so step() calls this after each stage that
+    // changes the velocity, before anything reads it. setSolids() calls it too.
     void enforceBoundaries();
 
     // ---- Helpers ----
@@ -165,6 +175,19 @@ protected:
     // outside the grid (the neighbour across a boundary face). This is where
     // the choice of open and closed domain sides is made.
     CellType cellType(int i, int j, int k) const;
+
+    // Builds A of Eq. 28 from the cell types. Called by the constructor and
+    // setSolids(), the only places where the cell types change.
+    void buildPressureMatrix();
+
+    // Calls fn(const Face&) for every face of the velocity array along axis
+    // (0, 1, 2 = m_x, m_y, m_z), x fastest. Defined in MACGrid.cpp, its only
+    // user, so it cannot be called from other files.
+    template <typename Fn>
+    void forEachFace(int axis, Fn&& fn) const;
+
+    // m_x, m_y or m_z for axis 0, 1 or 2.
+    Field3& velocity(int axis) { return axis == 0 ? m_x : axis == 1 ? m_y : m_z; }
 
     // ---- Grid size (fixed at construction) ----
     int n_x, n_y, n_z;  // cells per axis; n_z == 1 is 2D
@@ -197,10 +220,9 @@ protected:
     int m_pressureIterations = 200;     // upper limit on CG iterations per step
     double m_pressureTolerance = 1e-5;  // stop once |A p - b| <= this * |b| (relative)
 
-    // ---- Pressure system (built by solvePressure) ----
+    // ---- Pressure system (built by buildPressureMatrix) ----
     // The matrix only depends on which cells are Fluid, Solid or Outflow, not
-    // on dt, rho or h, so it is built once and rebuilt only when m_solid changes.
-    Eigen::SparseMatrix<double> m_pressureMatrix;  // one row per unknown pressure
-    std::vector<int> m_pressureRow;                // cell index -> matrix row, -1 if not an unknown
-    std::vector<std::uint8_t> m_pressureSolid;     // m_solid.data the matrix was built for
+    // on dt, rho or h, so it is only rebuilt when the solids change.
+    Eigen::SparseMatrix<double> m_pressureMatrix;  // one row per Fluid cell
+    std::vector<int> m_pressureRow;                // cell index -> matrix row, -1 for Solid cells
 };

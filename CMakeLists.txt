@@ -32,26 +32,42 @@ add_subdirectory(ThirdParty)    # -> polyscope (brings its own glad/imgui)
 find_package(OpenMP)
 
 # ---------------------------------------------------------------------------
-# Unique executable
+# Simulation code: everything in src/ except main.cpp, shared by all programs
 # ---------------------------------------------------------------------------
 file(GLOB_RECURSE WATERFALL_SOURCES CONFIGURE_DEPENDS
     "${CMAKE_CURRENT_SOURCE_DIR}/src/*.cpp")
+list(FILTER WATERFALL_SOURCES EXCLUDE REGEX "/src/main\\.cpp$")
 
-add_executable(waterfall ${WATERFALL_SOURCES})
+add_library(waterfall_core STATIC ${WATERFALL_SOURCES})
 
-target_include_directories(waterfall PRIVATE
+target_include_directories(waterfall_core PUBLIC
     "${CMAKE_CURRENT_SOURCE_DIR}/src")
 
-# C++20 for <numbers>. Set on the target rather than via CMAKE_CXX_STANDARD,
-# which would also rebuild polyscope, glfw, imgui and glm as C++20.
-target_compile_features(waterfall PRIVATE cxx_std_20)
-target_compile_definitions(waterfall PRIVATE IGL_VIEWER_VIEWER_QUIET)
-target_link_libraries(waterfall PRIVATE igl::core polyscope)
+# C++20 for <numbers>. Set on our targets rather than via CMAKE_CXX_STANDARD,
+# which would also rebuild polyscope, glfw, imgui and glm as C++20. PUBLIC so
+# every program linking waterfall_core is compiled as C++20 too.
+target_compile_features(waterfall_core PUBLIC cxx_std_20)
+target_compile_definitions(waterfall_core PUBLIC IGL_VIEWER_VIEWER_QUIET)
+target_link_libraries(waterfall_core PUBLIC igl::core polyscope)
 
 if(OpenMP_CXX_FOUND)
-    target_link_libraries(waterfall PRIVATE OpenMP::OpenMP_CXX)
+    target_link_libraries(waterfall_core PUBLIC OpenMP::OpenMP_CXX)
 endif()
 
-target_compile_options(waterfall PRIVATE
-    $<$<CXX_COMPILER_ID:GNU,Clang,AppleClang>:-Wall>
-    $<$<CXX_COMPILER_ID:MSVC>:/W3>)
+# ---------------------------------------------------------------------------
+# Programs
+# ---------------------------------------------------------------------------
+# Full waterfall simulation.
+add_executable(waterfall src/main.cpp)
+target_link_libraries(waterfall PRIVATE waterfall_core)
+
+# Stand-alone test bed for the cloud solver (src/grid/) with a fake spray
+# emitter, so the grid can be developed before SPH and spray exist.
+add_executable(cloud_demo demos/cloud_demo.cpp)
+target_link_libraries(cloud_demo PRIVATE waterfall_core)
+
+foreach(target waterfall_core waterfall cloud_demo)
+    target_compile_options(${target} PRIVATE
+        $<$<CXX_COMPILER_ID:GNU,Clang,AppleClang>:-Wall>
+        $<$<CXX_COMPILER_ID:MSVC>:/W3>)
+endforeach()

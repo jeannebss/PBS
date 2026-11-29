@@ -4,7 +4,6 @@
 #include "Types.h"
 
 int main() {
-    Params P;
     WaterParticles water;
     for (int i = 0; i < 100; ++i)
         water.x.push_back({0.01 * (i % 10), 0.01 * (i / 10), 0.0});
