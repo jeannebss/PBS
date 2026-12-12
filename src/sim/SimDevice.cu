@@ -8,7 +8,6 @@
 
 #include <cmath>
 #include <cstdio>
-#include <cstring>
 
 #include "gpu_context/GpuContext.h"
 #include "sim/cuda/CompactKernels.cuh"
@@ -349,7 +348,10 @@ SimGpuView SimDevice::view() const {
     const auto& I = *m_impl;
     cudaStreamSynchronize(I.stream);
     SimScalars host{};
-    std::memcpy(&host, I.scalars, sizeof(SimScalars));
+    // scalars is a device pointer — cudaMemcpy, not memcpy.
+    if (cudaMemcpy(&host, I.scalars, sizeof(SimScalars), cudaMemcpyDeviceToHost) != cudaSuccess) {
+        return SimGpuView{};
+    }
     SimGpuView view;
     view.water.positions = reinterpret_cast<const float*>(I.water.x[I.wActive]);
     view.water.count = static_cast<size_t>(host.waterCount);

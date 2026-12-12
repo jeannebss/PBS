@@ -54,9 +54,32 @@ if(WATERFALL_CUDA_OK)
     # in the cache, which then defeats the search).
     set(CMAKE_CUDA_COMPILER "${CUDAToolkit_NVCC_EXECUTABLE}" CACHE FILEPATH
         "Path to the CUDA (nvcc) compiler" FORCE)
-    message(STATUS "CUDA Toolkit ${CUDAToolkit_VERSION} found; enabling the CUDA simulation backend (sm_60/61, compiler ${CMAKE_CUDA_COMPILER})")
+    # Set before enable_language(): CMake 4.x otherwise defaults
+    # CMAKE_CUDA_ARCHITECTURES to the toolkit minimum (75 on CUDA 13.x).
+    if(NOT CMAKE_CUDA_ARCHITECTURES)
+        set(CMAKE_CUDA_ARCHITECTURES "60;61" CACHE STRING
+            "CUDA architectures (default: Pascal GTX 1070)")
+    endif()
+    # CUDA 13+ dropped Maxwell/Pascal/Volta, and CMake silently clamps an
+    # unsupported architecture to the toolkit minimum — producing a binary
+    # that cannot run on the requested GPU. Verify explicitly.
+    execute_process(COMMAND "${CUDAToolkit_NVCC_EXECUTABLE}" --list-gpu-arch
+                    OUTPUT_VARIABLE _wf_cuda_archs OUTPUT_STRIP_TRAILING_WHITESPACE)
+    foreach(_wf_arch IN LISTS CMAKE_CUDA_ARCHITECTURES)
+        if(_wf_arch MATCHES "^[0-9]+$")
+            if(NOT _wf_cuda_archs MATCHES "(^|\n)compute_${_wf_arch}( |\n|$)")
+                message(FATAL_ERROR
+                    "CUDA toolkit ${CUDAToolkit_VERSION} cannot target sm_${_wf_arch} "
+                    "(it supports: ${_wf_cuda_archs}). The default target (GTX 1070, "
+                    "sm_61) requires a CUDA 12.x toolkit: install it and set "
+                    "-DCUDAToolkit_ROOT=/path/to/cuda-12, or override with "
+                    "-DCMAKE_CUDA_ARCHITECTURES=<arches your GPU supports>.")
+            endif()
+        endif()
+    endforeach()
+    message(STATUS "CUDA Toolkit ${CUDAToolkit_VERSION} found; enabling the CUDA simulation backend "
+                   "(architectures: ${CMAKE_CUDA_ARCHITECTURES}, compiler ${CMAKE_CUDA_COMPILER})")
     enable_language(CUDA)
-    set(CMAKE_CUDA_ARCHITECTURES "60;61" CACHE STRING "CUDA architectures (Pascal GTX 1070)")
     set(CMAKE_CUDA_STANDARD 20)
     set(CMAKE_CUDA_STANDARD_REQUIRED ON)
 else()
@@ -138,10 +161,16 @@ else()
 endif()
 
 # ---------------------------------------------------------------------------
-# Executable
+# Executables
 # ---------------------------------------------------------------------------
 add_executable(waterfall src/main.cpp)
 target_link_libraries(waterfall PRIVATE waterfall_core)
+
+# Headless pipeline smoke test (no window / OpenGL context needed).
+if(WATERFALL_CUDA_OK)
+    add_executable(waterfall_smoke tests/smoke_sim.cpp)
+    target_link_libraries(waterfall_smoke PRIVATE waterfall_core)
+endif()
 
 foreach(target waterfall_core waterfall)
     target_compile_options(${target} PRIVATE
