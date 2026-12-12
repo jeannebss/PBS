@@ -41,7 +41,7 @@ __global__ void injectResetClockKernel(float* clock, float injectDt);
 // velocity (keeps the inflow steady while the column advances).
 // ---------------------------------------------------------------------------
 __global__ void holdInletKernel(int capacity, const int* count, float3* x, float3* v,
-                                const Params& P);
+                                const Params P);
 
 void injectPrefill(cudaStream_t stream, const InjectArgs& args);
 void injectStep(cudaStream_t stream, const InjectArgs& args);

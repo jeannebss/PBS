@@ -25,6 +25,10 @@ bool GpuContext::initWithCurrentGLContext() {
     if (err == cudaSuccess && glDeviceCount > 0) {
         m_deviceId = glDevices[0];
     } else {
+        // No current GL context (headless): the call above leaves a sticky
+        // cudaErrorInvalidGraphicsContext — consume it so later error checks
+        // see real faults only.
+        (void)cudaGetLastError();
         int deviceCount = 0;
         if (cudaGetDeviceCount(&deviceCount) != cudaSuccess || deviceCount == 0) {
             std::fprintf(stderr, "[gpu_context] No CUDA device available; falling back to CPU staging.\n");

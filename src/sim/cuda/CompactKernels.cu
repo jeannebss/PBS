@@ -86,7 +86,7 @@ __global__ void compactPrefixKernel(int numBlocks, int* blockTotals, int* blockP
 
 __global__ void compactWaterScatter(const int* oldCountSlot, const unsigned char* keep,
                                     const int* blockPrefix, const int* tempScan,
-                                    const WaterBuffers& src, const WaterBuffers& dst,
+                                    const WaterBuffers src, const WaterBuffers dst,
                                     int srcSet, int dstSet) {
     const int n = *oldCountSlot;
     const int i = blockIdx.x * kCompactBlockSize + threadIdx.x;
@@ -104,7 +104,7 @@ __global__ void compactWaterScatter(const int* oldCountSlot, const unsigned char
 
 __global__ void compactSprayScatter(const int* oldCountSlot, const unsigned char* keep,
                                     const int* blockPrefix, const int* tempScan,
-                                    const SprayBuffers& src, const SprayBuffers& dst,
+                                    const SprayBuffers src, const SprayBuffers dst,
                                     int srcSet, int dstSet) {
     const int n = *oldCountSlot;
     const int i = blockIdx.x * kCompactBlockSize + threadIdx.x;
@@ -145,8 +145,8 @@ void compactSpray(cudaStream_t stream, const SprayBuffers& buf, int srcSet, int 
 // Mark kernels
 // ---------------------------------------------------------------------------
 
-__global__ void sprayExpiryMarkKernel(const int* count, const SprayBuffers& buf, int srcSet,
-                                      const Params& P, unsigned char* keep) {
+__global__ void sprayExpiryMarkKernel(const int* count, const SprayBuffers buf, int srcSet,
+                                      const Params P, unsigned char* keep) {
     const int n = *count;
     const int i = blockIdx.x * kCompactBlockSize + threadIdx.x;
     if (i >= n) return;
@@ -162,8 +162,8 @@ __global__ void sprayExpiryMarkKernel(const int* count, const SprayBuffers& buf,
 // Single-block basin drain: keep everything, then drop the lowest `excess`
 // basin particles (x > cliffEdgeX), where
 //   excess = min(count - maxParticles, basinCount)   (if count > maxParticles)
-__global__ void drainBasinMarkKernel(const WaterBuffers& buf, int srcSet, const int* count,
-                                     const Scene& S, const Params& P, unsigned char* keep) {
+__global__ void drainBasinMarkKernel(const WaterBuffers buf, int srcSet, const int* count,
+                                     const Scene S, const Params P, unsigned char* keep) {
     constexpr int kMaxBasin = 2048; // must match water capacity
     const int n = *count;
     __shared__ float sY[kMaxBasin];

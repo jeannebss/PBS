@@ -53,7 +53,7 @@ __global__ void injectResetClockKernel(float* clock, float injectDt) {
 }
 
 __global__ void holdInletKernel(int capacity, const int* count, float3* x, float3* v,
-                                const Params& P) {
+                                const Params P) {
     (void)capacity;
     const int i = blockIdx.x * kInjectorBlockSize + threadIdx.x;
     if (i >= *count) return;

@@ -44,13 +44,13 @@ void compactSpray(cudaStream_t stream, const SprayBuffers& buf, int srcSet, int 
 
 // keep = age < sprayLifetime and position inside the simulation box
 // (dims 0..dim-1; the 2D sim ignores z). Count is device-resident.
-__global__ void sprayExpiryMarkKernel(const int* count, const SprayBuffers& buf, int srcSet,
-                                      const Params& P, unsigned char* keep);
+__global__ void sprayExpiryMarkKernel(const int* count, const SprayBuffers buf, int srcSet,
+                                      const Params P, unsigned char* keep);
 
 // Drain the basin: if the total count exceeds P.maxParticles, drop the
 // lowest-lying basin particles (x > cliffEdgeX). Single block; all particles
 // start kept. Count is device-resident.
-__global__ void drainBasinMarkKernel(const WaterBuffers& buf, int srcSet, const int* count,
-                                     const Scene& S, const Params& P, unsigned char* keep);
+__global__ void drainBasinMarkKernel(const WaterBuffers buf, int srcSet, const int* count,
+                                     const Scene S, const Params P, unsigned char* keep);
 
 } // namespace waterfall::cuda

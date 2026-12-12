@@ -213,7 +213,7 @@ __global__ void cgSolveKernel(CGProblem prob) {
 
 } // namespace
 
-__global__ void gridSolidFromSdfKernel(GridDeviceState g, const Scene& S) {
+__global__ void gridSolidFromSdfKernel(GridDeviceState g, const Scene S) {
     const int c = blockIdx.x * kGridBlockSize + threadIdx.x;
     if (c >= g.nCells) return;
     const int i = c % g.nx;
@@ -223,7 +223,7 @@ __global__ void gridSolidFromSdfKernel(GridDeviceState g, const Scene& S) {
     g.solid[c] = sceneSdf(S, X.x, X.y) < 0.0f ? 1 : 0;
 }
 
-__global__ void gridSplatSprayKernel(GridDeviceState g, const SplatSource& s) {
+__global__ void gridSplatSprayKernel(GridDeviceState g, const SplatSource s) {
     const int i = blockIdx.x * kGridBlockSize + threadIdx.x;
     if (i >= *s.count) return;
     const float3 p = s.x[i];
@@ -241,7 +241,7 @@ __global__ void gridSplatSprayKernel(GridDeviceState g, const SplatSource& s) {
     atomicAdd(&g.spraySum[c * 3 + 2], s.v[i].z);
 }
 
-__global__ void gridApplySourcesDensityKernel(GridDeviceState g, const Params& P) {
+__global__ void gridApplySourcesDensityKernel(GridDeviceState g, const Params P) {
     const int c = blockIdx.x * kGridBlockSize + threadIdx.x;
     if (c >= g.nCells) return;
     if (g.solid[c] != 0) return;
@@ -250,7 +250,7 @@ __global__ void gridApplySourcesDensityKernel(GridDeviceState g, const Params& P
 }
 
 template <int Axis>
-__global__ void gridApplySourcesFaceKernel(GridDeviceState g, const Params& P) {
+__global__ void gridApplySourcesFaceKernel(GridDeviceState g, const Params P) {
     (void)P;
     const int3 d = faceDims<Axis>(g);
     const int nf = d.x * d.y * d.z;
@@ -282,7 +282,7 @@ __global__ void gridApplySourcesFaceKernel(GridDeviceState g, const Params& P) {
     if (n > 0) f[faceIndex<Axis>(ii, j, k, g)] = sum / static_cast<float>(n); // a = 1
 }
 
-__global__ void gridAddForcesKernel(GridDeviceState g, const Params& P) {
+__global__ void gridAddForcesKernel(GridDeviceState g, const Params P) {
     const int nxy = g.nx * (g.ny + 1);
     const int nf = nxy * g.nz;
     const int i = blockIdx.x * kGridBlockSize + threadIdx.x;
@@ -320,7 +320,7 @@ __global__ void gridEnforceBoundaryKernel(GridDeviceState g) {
 }
 
 template <int Axis>
-__global__ void gridAdvectVelocityKernel(GridDeviceState g, const Params& P) {
+__global__ void gridAdvectVelocityKernel(GridDeviceState g, const Params P) {
     const int3 d = faceDims<Axis>(g);
     const int nf = d.x * d.y * d.z;
     const int i = blockIdx.x * kGridBlockSize + threadIdx.x;
@@ -342,7 +342,7 @@ __global__ void gridAdvectVelocityKernel(GridDeviceState g, const Params& P) {
     dst[faceIndex<Axis>(ii, j, k, g)] = macSample(src, d.x, d.y, d.z, off, g.h, from);
 }
 
-__global__ void gridAdvectDensityKernel(GridDeviceState g, const Params& P) {
+__global__ void gridAdvectDensityKernel(GridDeviceState g, const Params P) {
     const int c = blockIdx.x * kGridBlockSize + threadIdx.x;
     if (c >= g.nCells) return;
     float* dst = g.density[1 - g.dActive];
@@ -369,7 +369,7 @@ __global__ void gridAdvectDensityKernel(GridDeviceState g, const Params& P) {
     dst[c] = val * expf(-P.dt / P.cloudLifetime);
 }
 
-__global__ void gridComputeDivergenceKernel(GridDeviceState g, const Params& P) {
+__global__ void gridComputeDivergenceKernel(GridDeviceState g, const Params P) {
     (void)P;
     const int c = blockIdx.x * kGridBlockSize + threadIdx.x;
     if (c >= g.nCells) return;
@@ -393,7 +393,7 @@ __global__ void gridComputeDivergenceKernel(GridDeviceState g, const Params& P) 
 }
 
 template <int Axis>
-__global__ void gridSubtractGradientKernel(GridDeviceState g, const Params& P) {
+__global__ void gridSubtractGradientKernel(GridDeviceState g, const Params P) {
     const int3 d = faceDims<Axis>(g);
     const int nf = d.x * d.y * d.z;
     const int i = blockIdx.x * kGridBlockSize + threadIdx.x;

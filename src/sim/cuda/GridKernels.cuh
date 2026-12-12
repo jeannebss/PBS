@@ -24,18 +24,23 @@ struct SplatSource {
     const float3* v;
 };
 
+// NOTE: __global__ signatures in this project pass all struct parameters BY
+// VALUE (GridDeviceState, Params, Scene, ...). A `const T&` kernel parameter
+// is a pointer that the kernel dereferences on device, which crashes when the
+// object lives in host memory. Keep it that way.
+
 // Rebuild the solid mask from the scene SDF (once, on reset).
 void gridRebuildSolids(cudaStream_t stream, const GridDeviceState& g, const Scene& S);
 
 // Per-cell: density = max(density, beta * sprayCount) in fluid cells.
-__global__ void gridApplySourcesDensityKernel(GridDeviceState g, const Params& P);
+__global__ void gridApplySourcesDensityKernel(GridDeviceState g, const Params P);
 
 // Per face: relax toward the average droplet velocity along the face axis.
 template <int Axis>
-__global__ void gridApplySourcesFaceKernel(GridDeviceState g, const Params& P);
+__global__ void gridApplySourcesFaceKernel(GridDeviceState g, const Params P);
 
 // Per y-face: vy += dt * cloudBuoyancy * 0.5 * (dLow + dHigh).
-__global__ void gridAddForcesKernel(GridDeviceState g, const Params& P);
+__global__ void gridAddForcesKernel(GridDeviceState g, const Params P);
 
 // Per face: zero the face velocity if either adjacent cell is solid.
 template <int Axis>
@@ -43,18 +48,18 @@ __global__ void gridEnforceBoundaryKernel(GridDeviceState g);
 
 // Per face (src=active, dst=inactive): semi-Lagrangian backtrace advect.
 template <int Axis>
-__global__ void gridAdvectVelocityKernel(GridDeviceState g, const Params& P);
+__global__ void gridAdvectVelocityKernel(GridDeviceState g, const Params P);
 
 // Per cell (src=active, dst=inactive): semi-Lagrangian density advect with
 // lifetime fade; 0 when tracing outside the grid or landing on solid.
-__global__ void gridAdvectDensityKernel(GridDeviceState g, const Params& P);
+__global__ void gridAdvectDensityKernel(GridDeviceState g, const Params P);
 
 // Per cell: div = (u(i+1)-u(i) + v(j+1)-v(j) + w(k+1)-w(k)) / h, 0 on solid.
-__global__ void gridComputeDivergenceKernel(GridDeviceState g, const Params& P);
+__global__ void gridComputeDivergenceKernel(GridDeviceState g, const Params P);
 
 // Per face: f -= dt/(rhoAir h) * (pHigh - pLow) (0 pressure beyond fluid).
 template <int Axis>
-__global__ void gridSubtractGradientKernel(GridDeviceState g, const Params& P);
+__global__ void gridSubtractGradientKernel(GridDeviceState g, const Params P);
 
 // ---------------------------------------------------------------------------
 // Pressure solve: A p = b with b = -(rhoAir h^2 / dt) div,
