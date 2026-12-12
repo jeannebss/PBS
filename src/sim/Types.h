@@ -1,9 +1,37 @@
 #pragma once
 #include <Eigen/Dense>
+#include <cassert>
+#include <cstddef>
+#include <cstdint>
 #include <vector>
-#include <cassert> 
 
-enum class PType { Main, Surface, Isolated };
+enum class PType : std::uint8_t { Main, Surface, Isolated };
+
+// Non-owning CUDA device pointer views exposed by Simulation to Renderer.
+// Packed float3 layout (x, y, z) keeps render and gpu_context decoupled from Eigen.
+struct WaterGpuView {
+    const float* positions = nullptr;
+    std::size_t count = 0;
+};
+
+struct SprayGpuView {
+    const float* positions = nullptr;
+    std::size_t count = 0;
+};
+
+struct CloudGpuView {
+    const float* density = nullptr;
+    int nx = 0;
+    int ny = 0;
+    int nz = 0;
+    float cellSize = 0.0f;
+};
+
+struct SimGpuView {
+    WaterGpuView water;
+    SprayGpuView spray;
+    CloudGpuView cloud;
+};
 
 struct WaterParticles {
     std::vector<Eigen::Vector3d> x, v;

@@ -1,8 +1,8 @@
 #pragma once
-#include "Params.h"
-#include "Types.h"
+#include "sim/Params.h"
+#include "sim/Types.h"
 #include "grid/MACGrid.h"
-#include "Scene.h"
+#include "sim/Scene.h"
 
 class SplashingSpraySolver {
 

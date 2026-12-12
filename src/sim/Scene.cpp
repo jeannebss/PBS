@@ -44,6 +44,22 @@ double Scene::cliffEdgeX() const {
     return kCliffEdgeX;
 }
 
+double Scene::cliffTopY() const {
+    return kCliffTopY;
+}
+
+double Scene::basinFloorY() const {
+    return kBasinFloorY;
+}
+
+Eigen::Vector2d Scene::rockCenter() const {
+    return {kRockCenterX, kRockCenterY};
+}
+
+Eigen::Vector2d Scene::rockRadii() const {
+    return {kRockRadiusX, kRockRadiusY};
+}
+
 bool Scene::insideSolid(const Eigen::Vector3d& x,
                         Eigen::Vector3d& closest,
                         Eigen::Vector3d& normal) const {

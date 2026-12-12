@@ -9,8 +9,8 @@
 #include <Eigen/Core>
 #include <Eigen/SparseCore>
 
-#include "Params.h"
-#include "Types.h"
+#include "sim/Params.h"
+#include "sim/Types.h"
 
 // 3D array in one flat vector, x fastest: (i, j, k) is at i + nx * (j + ny * k), Polyscope's cell order.
 template <typename T>

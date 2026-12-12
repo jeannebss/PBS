@@ -2,7 +2,7 @@ cmake_minimum_required(VERSION 3.20...4.0)
 
 project(Waterfall
     DESCRIPTION "Waterfall simulation with spray cloud (PBS course project)"
-    LANGUAGES CXX)
+    LANGUAGES C CXX)
 
 list(APPEND CMAKE_MODULE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/cmake")
 
@@ -24,15 +24,27 @@ if(POLICY CMP0169)
 endif()
 include(libigl)                 # FetchContent -> igl::core
 cmake_policy(POP)
-include(glfw)                   # GLFW 3.4 -> glfw, before polyscope can vendor 3.3.9
-add_subdirectory(ThirdParty)    # -> polyscope (brings its own glad/imgui)
+
+include(glfw)                   # GLFW 3.4 -> glfw
+
+set(POLYSCOPE_BACKEND_OPENGL3_GLFW ON CACHE BOOL "" FORCE)
+add_subdirectory(ThirdParty/polyscope/deps/glad)
+add_subdirectory(ThirdParty/polyscope/deps/glm)
+add_subdirectory(ThirdParty/polyscope/deps/imgui)
+
+# Optional CUDA support (targets Pascal GTX 1070: sm_61 / sm_60).
+# Arch Linux installs CUDA under /opt/cuda, which non-login shells may not have in PATH.
+if(NOT DEFINED CUDAToolkit_ROOT AND NOT DEFINED ENV{CUDA_PATH} AND EXISTS "/opt/cuda/bin/nvcc")
+    set(CUDAToolkit_ROOT "/opt/cuda")
+endif()
+find_package(CUDAToolkit QUIET)
 
 # Optional on purpose: AppleClang ships no OpenMP runtime, so macOS degrades
 # to a serial build rather than failing to configure.
 find_package(OpenMP)
 
 # ---------------------------------------------------------------------------
-# Simulation code: everything in src/ except main.cpp, shared by all programs
+# Simulation, GPU context, Render, and App library
 # ---------------------------------------------------------------------------
 file(GLOB_RECURSE WATERFALL_SOURCES CONFIGURE_DEPENDS
     "${CMAKE_CURRENT_SOURCE_DIR}/src/*.cpp")
@@ -43,30 +55,38 @@ add_library(waterfall_core STATIC ${WATERFALL_SOURCES})
 target_include_directories(waterfall_core PUBLIC
     "${CMAKE_CURRENT_SOURCE_DIR}/src")
 
-# C++20 for <numbers>. Set on our targets rather than via CMAKE_CXX_STANDARD,
-# which would also rebuild polyscope, glfw, imgui and glm as C++20. PUBLIC so
-# every program linking waterfall_core is compiled as C++20 too.
 target_compile_features(waterfall_core PUBLIC cxx_std_20)
-target_compile_definitions(waterfall_core PUBLIC IGL_VIEWER_VIEWER_QUIET)
-target_link_libraries(waterfall_core PUBLIC igl::core polyscope)
+target_compile_definitions(waterfall_core PUBLIC
+    IGL_VIEWER_VIEWER_QUIET
+    GLFW_INCLUDE_NONE)
+target_link_libraries(waterfall_core PUBLIC
+    igl::core
+    glfw
+    glad
+    glm::glm
+    imgui)
+
+if(CUDAToolkit_FOUND)
+    message(STATUS "CUDA Toolkit ${CUDAToolkit_VERSION} found; enabling CUDA-OpenGL interop (sm_60/61)")
+    set(CMAKE_CUDA_ARCHITECTURES "60;61" CACHE STRING "CUDA architectures (Pascal GTX 1070)")
+    target_compile_definitions(waterfall_core PUBLIC WATERFALL_HAS_CUDA=1)
+    target_link_libraries(waterfall_core PUBLIC CUDA::cudart)
+else()
+    message(STATUS "CUDA Toolkit not found; building gpu_context with CPU staging fallback")
+    target_compile_definitions(waterfall_core PUBLIC WATERFALL_HAS_CUDA=0)
+endif()
 
 if(OpenMP_CXX_FOUND)
     target_link_libraries(waterfall_core PUBLIC OpenMP::OpenMP_CXX)
 endif()
 
 # ---------------------------------------------------------------------------
-# Programs
+# Executable
 # ---------------------------------------------------------------------------
-# Full waterfall simulation.
 add_executable(waterfall src/main.cpp)
 target_link_libraries(waterfall PRIVATE waterfall_core)
 
-# Stand-alone test bed for the cloud solver (src/grid/) with a fake spray
-# emitter, so the grid can be developed before SPH and spray exist.
-add_executable(cloud_demo demos/cloud_demo.cpp)
-target_link_libraries(cloud_demo PRIVATE waterfall_core)
-
-foreach(target waterfall_core waterfall cloud_demo)
+foreach(target waterfall_core waterfall)
     target_compile_options(${target} PRIVATE
         $<$<CXX_COMPILER_ID:GNU,Clang,AppleClang>:-Wall>
         $<$<CXX_COMPILER_ID:MSVC>:/W3>)

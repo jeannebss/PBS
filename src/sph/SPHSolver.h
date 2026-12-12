@@ -1,8 +1,8 @@
 #pragma once
 #include "Kernels.h"
-#include "Params.h"
-#include "Scene.h"
-#include "Types.h"
+#include "sim/Params.h"
+#include "sim/Scene.h"
+#include "sim/Types.h"
 
 class SPH{
     public:
