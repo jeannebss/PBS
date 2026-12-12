@@ -120,11 +120,12 @@ void CudaGLBuffer::unmap(const GpuContext& ctx) {
 void CudaGLBuffer::release() {
 #if defined(WATERFALL_HAS_CUDA) && WATERFALL_HAS_CUDA
     if (m_cudaResource != nullptr) {
+        auto resource = static_cast<cudaGraphicsResource_t>(m_cudaResource);
         if (m_mapped) {
-            cudaGraphicsUnmapResources(1, reinterpret_cast<cudaGraphicsResource_t*>(&m_cudaResource), nullptr);
+            cudaGraphicsUnmapResources(1, &resource, nullptr);
             m_mapped = false;
         }
-        cudaGraphicsUnregisterResource(static_cast<cudaGraphicsResource_t>(m_cudaResource));
+        cudaGraphicsUnregisterResource(resource);
         m_cudaResource = nullptr;
     }
 #endif

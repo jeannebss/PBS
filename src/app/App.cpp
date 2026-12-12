@@ -1,5 +1,7 @@
 #include "app/App.h"
 
+#include <cstdio>
+
 App::App()
     : m_renderParams(),
       m_window(m_renderParams),
@@ -19,6 +21,12 @@ App::~App() = default;
 
 int App::run() {
     if (!m_window.isValid() || !m_renderer) {
+        return 1;
+    }
+    if (!m_sim.available()) {
+        std::fprintf(stderr,
+                     "Waterfall: no CUDA device is available. The simulation requires a "
+                     "CUDA-capable GPU.\n");
         return 1;
     }
 
@@ -43,7 +51,7 @@ int App::run() {
     return 0;
 }
 
-Params& App::simParams() {
+waterfall::Params& App::simParams() {
     return m_sim.params();
 }
 

@@ -1,54 +1,37 @@
 #pragma once
 
-#include <vector>
+#include <memory>
 
-#include "gpu_context/DeviceBuffer.h"
 #include "gpu_context/GpuContext.h"
-#include "grid/MACGrid.h"
 #include "sim/Params.h"
 #include "sim/Scene.h"
+#include "sim/SimDevice.h"
 #include "sim/Types.h"
-#include "sph/Injection.h"
-#include "sph/SPHSolver.h"
-#include "spray/SplashingSpraySolver.h"
 
+// CPU-side facade over the CUDA simulation. Owns the shared parameters and
+// scene; all state and computation live on the GPU (SimDevice).
 class Simulation {
 public:
     explicit Simulation(gpu_context::GpuContext& gpu);
 
+    Simulation(const Simulation&) = delete;
+    Simulation& operator=(const Simulation&) = delete;
+
+    bool available() const { return m_device->available(); }
+
     void reset();
     void step();
 
-    Params& params();
-    const Params& params() const;
+    waterfall::Params& params() { return m_params; }
+    const waterfall::Params& params() const { return m_params; }
 
-    const Scene& scene() const;
-    SimGpuView gpuView() const;
+    const waterfall::Scene& scene() const { return m_scene; }
 
-    WaterParticles& waterParticles();
-    SprayParticles& sprayParticles();
-    MACGrid& sprayCloud();
+    // Sim->render data model: device pointers + live counts (see Types.h).
+    waterfall::SimGpuView gpuView() const;
 
 private:
-    void syncGpuBuffers();
-
-    gpu_context::GpuContext& m_gpu;
-    Params P;
-    Scene m_scene;
-    WaterParticles water;
-    SprayParticles spray;
-    MACGrid grid;
-    Injector injector;
-    SPH sph;
-    SplashingSpraySolver spraySolver;
-
-    // Staging scratch & CUDA device buffers backing SimGpuView.
-    // Once solvers run directly in CUDA kernels, staging vectors can be removed.
-    std::vector<float> m_waterPosStaging;
-    std::vector<float> m_sprayPosStaging;
-    std::vector<float> m_cloudDensityStaging;
-
-    gpu_context::DeviceBuffer m_waterPosDevice;
-    gpu_context::DeviceBuffer m_sprayPosDevice;
-    gpu_context::DeviceBuffer m_cloudDensityDevice;
+    waterfall::Params m_params;
+    waterfall::Scene m_scene;
+    std::unique_ptr<waterfall::SimDevice> m_device;
 };

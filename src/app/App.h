@@ -18,7 +18,7 @@ public:
 
     int run();
 
-    Params& simParams();
+    waterfall::Params& simParams();
     render::RenderParams& renderParams();
 
 private:

@@ -154,7 +154,7 @@ float worldRadiusToPixels(float worldRadius, const RenderParams& params) {
 
 } // namespace
 
-Renderer::Renderer(RenderParams& params, gpu_context::GpuContext& gpu, const Scene& scene)
+Renderer::Renderer(RenderParams& params, gpu_context::GpuContext& gpu, const waterfall::Scene& scene)
     : m_params(params), m_gpu(gpu) {
     glEnable(GL_PROGRAM_POINT_SIZE);
     glEnable(GL_BLEND);
@@ -175,34 +175,36 @@ void Renderer::initShaders() {
     m_cloudProgram = linkProgram(kCloudVertexShader, kCloudFragmentShader);
 }
 
-void Renderer::initTerrain(const Scene& scene) {
+void Renderer::initTerrain(const waterfall::Scene& scene) {
     std::vector<float> vertices;
     const float z = -0.02f;
-    const float cliffX = static_cast<float>(scene.cliffEdgeX());
-    const float cliffTop = static_cast<float>(scene.cliffTopY());
-    const float floorY = static_cast<float>(scene.basinFloorY());
+    const float cliffX = scene.cliffEdgeX;
+    const float cliffTop = scene.cliffTopY;
+    const float floorY = scene.basinFloorY;
 
     // Cliff block and basin floor
     pushQuad(vertices, -0.10f, floorY, cliffX, cliffTop, z);
     pushQuad(vertices, cliffX, 0.0f, 4.0f, floorY, z);
 
     // Elliptical rock
-    const Eigen::Vector2d rockC = scene.rockCenter();
-    const Eigen::Vector2d rockR = scene.rockRadii();
+    const float rockCx = scene.rockCenterX;
+    const float rockCy = scene.rockCenterY;
+    const float rockRx = scene.rockRadiusX;
+    const float rockRy = scene.rockRadiusY;
     constexpr int segments = 32;
     for (int i = 0; i < segments; ++i) {
         const float a0 = static_cast<float>(2.0 * std::numbers::pi * i / segments);
         const float a1 = static_cast<float>(2.0 * std::numbers::pi * ((i + 1) % segments) / segments);
-        vertices.push_back(static_cast<float>(rockC.x()));
-        vertices.push_back(static_cast<float>(rockC.y()));
+        vertices.push_back(rockCx);
+        vertices.push_back(rockCy);
         vertices.push_back(z);
 
-        vertices.push_back(static_cast<float>(rockC.x() + rockR.x() * std::cos(a0)));
-        vertices.push_back(static_cast<float>(rockC.y() + rockR.y() * std::sin(a0)));
+        vertices.push_back(rockCx + rockRx * std::cos(a0));
+        vertices.push_back(rockCy + rockRy * std::sin(a0));
         vertices.push_back(z);
 
-        vertices.push_back(static_cast<float>(rockC.x() + rockR.x() * std::cos(a1)));
-        vertices.push_back(static_cast<float>(rockC.y() + rockR.y() * std::sin(a1)));
+        vertices.push_back(rockCx + rockRx * std::cos(a1));
+        vertices.push_back(rockCy + rockRy * std::sin(a1));
         vertices.push_back(z);
     }
 
@@ -263,7 +265,7 @@ void Renderer::ensureCloudGrid(int nx, int ny, int nz, float cellSize) {
 }
 
 void Renderer::drawGui(Simulation& sim) {
-    Params& P = sim.params();
+    waterfall::Params& P = sim.params();
 
     ImGui::Begin("Waterfall Controls");
     ImGui::Text("Window: %d x %d (FB: %d x %d)",
@@ -284,21 +286,13 @@ void Renderer::drawGui(Simulation& sim) {
     ImGui::SliderInt("Substeps/frame", &m_params.substepsPerFrame, 1, 20);
 
     if (ImGui::CollapsingHeader("Simulation Params", ImGuiTreeNodeFlags_DefaultOpen)) {
-        float dt = static_cast<float>(P.dt);
-        float gravityY = static_cast<float>(P.gravity.y());
-        float nu = static_cast<float>(P.nu);
-        float drag = static_cast<float>(P.Cr);
-        float airDensity = static_cast<float>(P.rhoAir);
-        float sprayLife = static_cast<float>(P.sprayLifetime);
-        float buoyancy = static_cast<float>(P.cloudBuoyancy);
-
-        if (ImGui::SliderFloat("Timestep", &dt, 0.0001f, 0.01f, "%.4f")) P.dt = dt;
-        if (ImGui::SliderFloat("Gravity Y", &gravityY, -20.0f, 20.0f)) P.gravity.y() = gravityY;
-        if (ImGui::SliderFloat("SPH viscosity", &nu, 0.0f, 0.5f)) P.nu = nu;
-        if (ImGui::SliderFloat("Drag coefficient", &drag, 0.0f, 2.0f)) P.Cr = drag;
-        if (ImGui::SliderFloat("Air density", &airDensity, 0.0f, 3.0f)) P.rhoAir = airDensity;
-        if (ImGui::SliderFloat("Spray lifetime", &sprayLife, 0.1f, 5.0f)) P.sprayLifetime = sprayLife;
-        if (ImGui::SliderFloat("Cloud buoyancy", &buoyancy, 0.0f, 0.02f, "%.4f")) P.cloudBuoyancy = buoyancy;
+        ImGui::SliderFloat("Timestep", &P.dt, 0.0001f, 0.01f, "%.4f");
+        ImGui::SliderFloat("Gravity Y", &P.gravity.y, -20.0f, 20.0f);
+        ImGui::SliderFloat("SPH viscosity", &P.nu, 0.0f, 0.5f);
+        ImGui::SliderFloat("Drag coefficient", &P.Cr, 0.0f, 2.0f);
+        ImGui::SliderFloat("Air density", &P.rhoAir, 0.0f, 3.0f);
+        ImGui::SliderFloat("Spray lifetime", &P.sprayLifetime, 0.1f, 5.0f);
+        ImGui::SliderFloat("Cloud buoyancy", &P.cloudBuoyancy, 0.0f, 0.02f, "%.4f");
     }
 
     if (ImGui::CollapsingHeader("Render Params", ImGuiTreeNodeFlags_DefaultOpen)) {
@@ -316,8 +310,8 @@ void Renderer::drawGui(Simulation& sim) {
     ImGui::End();
 }
 
-void Renderer::draw(const SimGpuView& view, const Simulation& sim) {
-    const Params& P = sim.params();
+void Renderer::draw(const waterfall::SimGpuView& view, const Simulation& sim) {
+    const waterfall::Params& P = sim.params();
     const glm::mat4 viewProj = computeViewProj(m_params);
 
     // 1. Copy Simulation's CUDA pointers into CUDA-OpenGL interop buffers
@@ -375,7 +369,7 @@ void Renderer::draw(const SimGpuView& view, const Simulation& sim) {
         glUniformMatrix4fv(glGetUniformLocation(m_particleProgram, "uViewProj"),
                            1, GL_FALSE, glm::value_ptr(viewProj));
         glUniform1f(glGetUniformLocation(m_particleProgram, "uPointSizePx"),
-                    worldRadiusToPixels(static_cast<float>(P.spacing) * m_params.waterRadiusScale, m_params));
+                    worldRadiusToPixels(P.spacing * m_params.waterRadiusScale, m_params));
         glUniform4f(glGetUniformLocation(m_particleProgram, "uColor"),
                     0.08f, 0.45f, 0.95f, 1.0f);
 

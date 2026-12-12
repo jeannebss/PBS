@@ -15,33 +15,64 @@ if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
         Debug Release RelWithDebInfo MinSizeRel)
 endif()
 
-# libigl 2.6.4 still calls FetchContent_Populate() internally to fetch Eigen,
-# which CMP0169 (CMake 3.30) promotes from a warning to a hard error. Opt out
-# for libigl's scope only; remove once libigl moves to FetchContent_MakeAvailable.
-cmake_policy(PUSH)
-if(POLICY CMP0169)
-    cmake_policy(SET CMP0169 OLD)
-endif()
-include(libigl)                 # FetchContent -> igl::core
-cmake_policy(POP)
-
-include(glfw)                   # GLFW 3.4 -> glfw
-
-set(POLYSCOPE_BACKEND_OPENGL3_GLFW ON CACHE BOOL "" FORCE)
-add_subdirectory(ThirdParty/polyscope/deps/glad)
-add_subdirectory(ThirdParty/polyscope/deps/glm)
-add_subdirectory(ThirdParty/polyscope/deps/imgui)
-
-# Optional CUDA support (targets Pascal GTX 1070: sm_61 / sm_60).
-# Arch Linux installs CUDA under /opt/cuda, which non-login shells may not have in PATH.
+# ---------------------------------------------------------------------------
+# Optional CUDA simulation backend (target Pascal GTX 1070: sm_61 / sm_60).
+# Arch Linux installs CUDA under /opt/cuda, which non-login shells may not
+# have in PATH.
+# ---------------------------------------------------------------------------
 if(NOT DEFINED CUDAToolkit_ROOT AND NOT DEFINED ENV{CUDA_PATH} AND EXISTS "/opt/cuda/bin/nvcc")
     set(CUDAToolkit_ROOT "/opt/cuda")
 endif()
 find_package(CUDAToolkit QUIET)
 
-# Optional on purpose: AppleClang ships no OpenMP runtime, so macOS degrades
-# to a serial build rather than failing to configure.
-find_package(OpenMP)
+if(CUDAToolkit_FOUND)
+    message(STATUS "CUDA Toolkit ${CUDAToolkit_VERSION} found; enabling the CUDA simulation backend (sm_60/61)")
+    enable_language(CUDA)
+    set(CMAKE_CUDA_ARCHITECTURES "60;61" CACHE STRING "CUDA architectures (Pascal GTX 1070)")
+    set(CMAKE_CUDA_STANDARD 20)
+    set(CMAKE_CUDA_STANDARD_REQUIRED ON)
+else()
+    message(STATUS "CUDA Toolkit not found; building with the no-CUDA stub (the app exits with an error)")
+endif()
+
+include(glfw)                    # GLFW 3.4 -> glfw
+
+# ---------------------------------------------------------------------------
+# Third-party: imgui 1.92.6, glm 1.0.1 (fetched), glad (vendored)
+# ---------------------------------------------------------------------------
+include(FetchContent)
+
+# imgui has no upstream CMakeLists; create the target manually. The OpenGL3
+# backend uses imgui's embedded imgl3w loader, so no GL loader is required.
+FetchContent_Declare(
+    imgui
+    GIT_REPOSITORY https://github.com/ocornut/imgui.git
+    GIT_TAG v1.92.6
+)
+FetchContent_MakeAvailable(imgui)
+add_library(imgui STATIC
+    ${imgui_SOURCE_DIR}/imgui.cpp
+    ${imgui_SOURCE_DIR}/imgui_draw.cpp
+    ${imgui_SOURCE_DIR}/imgui_tables.cpp
+    ${imgui_SOURCE_DIR}/imgui_widgets.cpp
+    ${imgui_SOURCE_DIR}/imgui_demo.cpp
+    ${imgui_SOURCE_DIR}/backends/imgui_impl_glfw.cpp
+    ${imgui_SOURCE_DIR}/backends/imgui_impl_opengl3.cpp
+)
+target_include_directories(imgui PUBLIC "${imgui_SOURCE_DIR}")
+target_compile_definitions(imgui PRIVATE GLFW_INCLUDE_NONE)
+target_link_libraries(imgui PRIVATE glfw)
+
+FetchContent_Declare(
+    glm
+    GIT_REPOSITORY https://github.com/g-truc/glm.git
+    GIT_TAG 1.0.1
+)
+FetchContent_MakeAvailable(glm)      # -> glm::glm
+
+# Pre-generated OpenGL 3.3 loader (re-vendored from polyscope's deps; glad is
+# a generated artifact, not a versioned upstream repo).
+add_subdirectory(ThirdParty/glad)    # -> glad
 
 # ---------------------------------------------------------------------------
 # Simulation, GPU context, Render, and App library
@@ -49,35 +80,33 @@ find_package(OpenMP)
 file(GLOB_RECURSE WATERFALL_SOURCES CONFIGURE_DEPENDS
     "${CMAKE_CURRENT_SOURCE_DIR}/src/*.cpp")
 list(FILTER WATERFALL_SOURCES EXCLUDE REGEX "/src/main\\.cpp$")
+if(CUDAToolkit_FOUND)
+    list(FILTER WATERFALL_SOURCES EXCLUDE REGEX "SimDeviceStub\\.cpp$")
+    file(GLOB_RECURSE WATERFALL_CUDA_SOURCES CONFIGURE_DEPENDS
+        "${CMAKE_CURRENT_SOURCE_DIR}/src/*.cu")
+else()
+    set(WATERFALL_CUDA_SOURCES "")
+endif()
 
-add_library(waterfall_core STATIC ${WATERFALL_SOURCES})
+add_library(waterfall_core STATIC ${WATERFALL_SOURCES} ${WATERFALL_CUDA_SOURCES})
 
 target_include_directories(waterfall_core PUBLIC
     "${CMAKE_CURRENT_SOURCE_DIR}/src")
 
 target_compile_features(waterfall_core PUBLIC cxx_std_20)
 target_compile_definitions(waterfall_core PUBLIC
-    IGL_VIEWER_VIEWER_QUIET
     GLFW_INCLUDE_NONE)
 target_link_libraries(waterfall_core PUBLIC
-    igl::core
     glfw
     glad
     glm::glm
     imgui)
 
 if(CUDAToolkit_FOUND)
-    message(STATUS "CUDA Toolkit ${CUDAToolkit_VERSION} found; enabling CUDA-OpenGL interop (sm_60/61)")
-    set(CMAKE_CUDA_ARCHITECTURES "60;61" CACHE STRING "CUDA architectures (Pascal GTX 1070)")
     target_compile_definitions(waterfall_core PUBLIC WATERFALL_HAS_CUDA=1)
     target_link_libraries(waterfall_core PUBLIC CUDA::cudart)
 else()
-    message(STATUS "CUDA Toolkit not found; building gpu_context with CPU staging fallback")
     target_compile_definitions(waterfall_core PUBLIC WATERFALL_HAS_CUDA=0)
-endif()
-
-if(OpenMP_CXX_FOUND)
-    target_link_libraries(waterfall_core PUBLIC OpenMP::OpenMP_CXX)
 endif()
 
 # ---------------------------------------------------------------------------
@@ -88,6 +117,7 @@ target_link_libraries(waterfall PRIVATE waterfall_core)
 
 foreach(target waterfall_core waterfall)
     target_compile_options(${target} PRIVATE
-        $<$<CXX_COMPILER_ID:GNU,Clang,AppleClang>:-Wall>
-        $<$<CXX_COMPILER_ID:MSVC>:/W3>)
+        $<$<COMPILE_LANGUAGE:CXX>:$<$<CXX_COMPILER_ID:GNU,Clang,AppleClang>:-Wall>>
+        $<$<COMPILE_LANGUAGE:CXX>:$<$<CXX_COMPILER_ID:MSVC>:/W3>>
+        $<$<AND:$<COMPILE_LANGUAGE:CUDA>,$<CUDA_COMPILER_ID:NVCC>>:-Xcompiler=-Wall>)
 endforeach()
