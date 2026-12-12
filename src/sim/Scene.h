@@ -1,5 +1,7 @@
 #pragma once
 
+#include "sim/HostDevice.h"
+
 namespace waterfall {
 
 // Analytic scene (2D waterfall channel). Plain POD constants shared by the
@@ -22,7 +24,7 @@ struct Scene {
     float rockRadiusY = 0.35f;
 
     // y of the free surface at a given x (top of cliff vs basin floor).
-    float surfaceY(float x) const {
+    WF_HOST_DEVICE float surfaceY(float x) const {
         return (x < cliffEdgeX) ? cliffTopY : basinFloorY;
     }
 };

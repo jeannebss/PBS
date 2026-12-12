@@ -2,6 +2,8 @@
 
 #include <cmath>
 
+#include "sim/HostDevice.h"
+
 namespace waterfall {
 
 // Plain 3-component vector, POD so it can be passed to kernels by value.
@@ -21,8 +23,8 @@ struct Params {
     float nu = 0.05f;
     float spacing = 0.05f;
 
-    float re() const { return 2.0f * spacing; }
-    float mass() const { return rho0 * spacing * spacing; }
+    WF_HOST_DEVICE float re() const { return 2.0f * spacing; }
+    WF_HOST_DEVICE float mass() const { return rho0 * spacing * spacing; }
 
     Vec3f flowPos{0.025f, 3.025f, 0.0f};
     Vec3f flowVelocity{1.0f, 0.0f, 0.0f};
@@ -34,8 +36,8 @@ struct Params {
 
     float alphaSur = 0.79f;
     float alphaIso = 0.45f;
-    float rhoSur() const { return alphaSur * rho0; }
-    float rhoIso() const { return alphaIso * rho0; }
+    WF_HOST_DEVICE float rhoSur() const { return alphaSur * rho0; }
+    WF_HOST_DEVICE float rhoIso() const { return alphaIso * rho0; }
 
     Vec3f boxMin{0.0f, 0.0f, 0.0f};
     Vec3f boxMax{4.0f, 4.0f, 4.0f};

@@ -39,7 +39,8 @@ __global__ void sphAccelerationKernel(const SphArgs args);
 // box clamping + solid projection (in place).
 __global__ void sphIntegrateKernel(const SphArgs args);
 
-// Launch the full SPH substep for the active water set.
-void sphStep(cudaStream_t stream, const SphArgs& args);
+// Launch the full SPH substep for the active water set. The grid is sized
+// for the capacity; the device count guards the tail.
+void sphStep(cudaStream_t stream, const SphArgs& args, int capacity);
 
 } // namespace waterfall::cuda

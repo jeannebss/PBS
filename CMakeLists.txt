@@ -25,14 +25,42 @@ if(NOT DEFINED CUDAToolkit_ROOT AND NOT DEFINED ENV{CUDA_PATH} AND EXISTS "/opt/
 endif()
 find_package(CUDAToolkit QUIET)
 
-if(CUDAToolkit_FOUND)
-    message(STATUS "CUDA Toolkit ${CUDAToolkit_VERSION} found; enabling the CUDA simulation backend (sm_60/61)")
+# CUDAToolkit_FOUND can be true for partial installs that ship the runtime
+# libraries but no nvcc; require the compiler explicitly and fall back to
+# the stub instead of failing inside enable_language().
+set(WATERFALL_CUDA_OK FALSE)
+if(CUDAToolkit_FOUND AND CUDAToolkit_NVCC_EXECUTABLE)
+    set(WATERFALL_CUDA_OK TRUE)
+else()
+    find_program(CMAKE_CUDA_COMPILER NAMES nvcc
+        HINTS "${CUDAToolkit_ROOT}" PATH_SUFFIXES bin
+        PATHS /opt/cuda/bin)
+    if(CMAKE_CUDA_COMPILER AND NOT CMAKE_CUDA_COMPILER MATCHES "NOTFOUND")
+        set(WATERFALL_CUDA_OK TRUE)
+        set(CUDAToolkit_NVCC_EXECUTABLE "${CMAKE_CUDA_COMPILER}")
+    else()
+        if(CUDAToolkit_FOUND)
+            message(WARNING
+                "CUDAToolkit found at ${CUDAToolkit_ROOT_DIR} but nvcc is missing "
+                "(partial install?). Using the no-CUDA stub; install the full "
+                "toolkit or set -DCMAKE_CUDA_COMPILER=/path/to/nvcc.")
+        endif()
+    endif()
+endif()
+
+if(WATERFALL_CUDA_OK)
+    # Pin the compiler explicitly: enable_language()'s auto-detection misses
+    # nvcc when it is outside of PATH (it leaves CMAKE_CUDA_COMPILER-NOTFOUND
+    # in the cache, which then defeats the search).
+    set(CMAKE_CUDA_COMPILER "${CUDAToolkit_NVCC_EXECUTABLE}" CACHE FILEPATH
+        "Path to the CUDA (nvcc) compiler" FORCE)
+    message(STATUS "CUDA Toolkit ${CUDAToolkit_VERSION} found; enabling the CUDA simulation backend (sm_60/61, compiler ${CMAKE_CUDA_COMPILER})")
     enable_language(CUDA)
     set(CMAKE_CUDA_ARCHITECTURES "60;61" CACHE STRING "CUDA architectures (Pascal GTX 1070)")
     set(CMAKE_CUDA_STANDARD 20)
     set(CMAKE_CUDA_STANDARD_REQUIRED ON)
 else()
-    message(STATUS "CUDA Toolkit not found; building with the no-CUDA stub (the app exits with an error)")
+    message(STATUS "CUDA toolkit with nvcc not found; building with the no-CUDA stub (the app exits with an error)")
 endif()
 
 include(glfw)                    # GLFW 3.4 -> glfw

@@ -5,7 +5,7 @@ namespace waterfall::cuda {
 namespace {
 constexpr int kInjectorBlockSize = 256;
 
-inline float3 toFloat3(const Vec3f& p) {
+inline __device__ float3 toFloat3(const Vec3f& p) {
     return make_float3(p.x, p.y, p.z);
 }
 } // namespace

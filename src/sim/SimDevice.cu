@@ -291,7 +291,7 @@ void SimDevice::step(const Params& P) {
         sa.P = P;
         sa.C = makeSphKernelConsts(P);
         sa.scene = I.scene;
-        cuda::sphStep(st, sa);
+        cuda::sphStep(st, sa, kWaterCapacity);
     }
 
     // 3) Basin drain: mark + compact, flip the active set.
