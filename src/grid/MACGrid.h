@@ -12,7 +12,7 @@
 #include "Params.h"
 #include "Types.h"
 
-// 3D array in one flat vector, x fastest: (i, j, k) is at i + nx * (j + ny * k), Polyscope's cell order.
+// 3D array in one flat vector, x fastest: (i, j, k) is at i + nx * (j + ny * k).
 template <typename T>
 struct Array3 {
     int nx = 0, ny = 0, nz = 0;

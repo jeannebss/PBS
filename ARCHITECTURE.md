@@ -33,6 +33,11 @@ the two backends are numerically identical.
 
 ## 1. Project at a glance
 
+Sprint 1 replaces the previous embedded viewer with a direct GLFW/OpenGL 3.3
+application. The window and ImGui controls own the frame loop, while the current
+Eigen-backed simulation remains unchanged until Sprint 2. The application packs
+particle positions into `xyz` float arrays before upload.
+
 Waterfall is a real-time 3D fluid and spray visualization. The simulation has
 four coupled pieces:
 

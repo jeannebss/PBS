@@ -1,208 +1,262 @@
-#include "polyscope/polyscope.h"
-#include "polyscope/point_cloud.h"
-#include "polyscope/surface_mesh.h"
-
 #include "sim/Simulation.h"
+
+#include <glad/glad.h>
+#include <GLFW/glfw3.h>
+#include <imgui.h>
+#include <backends/imgui_impl_glfw.h>
+#include <backends/imgui_impl_opengl3.h>
+
 #include <cmath>
+#include <cstdio>
+#include <cstdlib>
+#include <vector>
 
 namespace {
-polyscope::SurfaceMesh* registerTerrain() {
-    std::vector<glm::vec3> vertices;
-    std::vector<std::vector<size_t>> faces;
 
-    const float z = -0.02f;
-
-    // Cliff and basin floor, drawn as visible filled polygons.
-    size_t base = vertices.size();
-    vertices.insert(vertices.end(), {
-        {-0.10f, 0.20f, z},
-        {1.00f, 0.20f, z},
-        {1.00f, 3.00f, z},
-        {-0.10f, 3.00f, z},
-    });
-    faces.push_back({base, base + 1, base + 2});
-    faces.push_back({base, base + 2, base + 3});
-
-    base = vertices.size();
-    vertices.insert(vertices.end(), {
-        {1.00f, 0.00f, z},
-        {4.00f, 0.00f, z},
-        {4.00f, 0.20f, z},
-        {1.00f, 0.20f, z},
-    });
-    faces.push_back({base, base + 1, base + 2});
-    faces.push_back({base, base + 2, base + 3});
-
-    // Elliptical rock.
-    constexpr int segments = 32;
-    const size_t rockCenter = vertices.size();
-    vertices.push_back({2.20f, 0.55f, z});
-    for (int i = 0; i < segments; ++i) {
-        const float angle =
-            static_cast<float>(2.0 * 3.14159265358979323846 * i / segments);
-        vertices.push_back({
-            2.20f + 0.45f * std::cos(angle),
-            0.55f + 0.35f * std::sin(angle),
-            z,
-        });
+GLuint compileShader(GLenum type, const char* source) {
+    GLuint shader = glCreateShader(type);
+    glShaderSource(shader, 1, &source, nullptr);
+    glCompileShader(shader);
+    GLint ok = GL_FALSE;
+    glGetShaderiv(shader, GL_COMPILE_STATUS, &ok);
+    if (!ok) {
+        char log[1024];
+        glGetShaderInfoLog(shader, sizeof(log), nullptr, log);
+        std::fprintf(stderr, "Shader compile error: %s\n", log);
+        std::exit(EXIT_FAILURE);
     }
-    for (int i = 0; i < segments; ++i) {
-        faces.push_back({
-            rockCenter,
-            rockCenter + 1 + i,
-            rockCenter + 1 + ((i + 1) % segments),
-        });
-    }
+    return shader;
+}
 
-    auto* terrain =
-        polyscope::registerSurfaceMesh("terrain", vertices, faces);
-    terrain->setSurfaceColor(glm::vec3(0.42f, 0.38f, 0.32f));
-    terrain->setEdgeColor(glm::vec3(0.18f, 0.16f, 0.14f));
-    terrain->setMaterial("clay");
-    return terrain;
+GLuint createProgram() {
+    const char* vertexShader = R"(
+#version 330 core
+layout(location = 0) in vec3 position;
+uniform vec4 tint;
+out vec4 vertexTint;
+void main() {
+    vec2 projected = vec2(position.x / 4.0 * 2.0 - 1.0,
+                          position.y / 4.0 * 2.0 - 1.0);
+    gl_Position = vec4(projected, 0.0, 1.0);
+    gl_PointSize = 5.0;
+    vertexTint = tint;
 }
+)";
+    const char* fragmentShader = R"(
+#version 330 core
+in vec4 vertexTint;
+out vec4 outColor;
+void main() {
+    outColor = vertexTint;
 }
+)";
+    GLuint program = glCreateProgram();
+    GLuint vs = compileShader(GL_VERTEX_SHADER, vertexShader);
+    GLuint fs = compileShader(GL_FRAGMENT_SHADER, fragmentShader);
+    glAttachShader(program, vs);
+    glAttachShader(program, fs);
+    glLinkProgram(program);
+    glDeleteShader(vs);
+    glDeleteShader(fs);
+    return program;
+}
+
+void drawArrays(GLuint vao, GLuint buffer, const std::vector<float>& data,
+                GLsizei count, GLuint program, GLint tintLocation,
+                float r, float g, float b) {
+    if (count == 0)
+        return;
+    glBindVertexArray(vao);
+    glBindBuffer(GL_ARRAY_BUFFER, buffer);
+    glBufferData(GL_ARRAY_BUFFER, data.size() * sizeof(float), data.data(), GL_DYNAMIC_DRAW);
+    glEnableVertexAttribArray(0);
+    glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, 0, nullptr);
+    glUniform4f(tintLocation, r, g, b, 1.0f);
+    glDrawArrays(GL_POINTS, 0, count);
+}
+
+void glfwErrorCallback(int, const char* description) {
+    std::fprintf(stderr, "GLFW error: %s\n", description);
+}
+
+} // namespace
 
 int main() {
-    Simulation simulation;
-    Params& P = simulation.params();
-    WaterParticles& water = simulation.waterParticles();
-    SprayParticles& spray = simulation.sprayParticles();
-    MACGrid& grid = simulation.sprayCloud();
+    glfwSetErrorCallback(glfwErrorCallback);
+    if (!glfwInit())
+        return EXIT_FAILURE;
 
-    polyscope::init();
-    polyscope::options::openImGuiWindowForUserCallback = true;
+    glfwWindowHint(GLFW_CONTEXT_VERSION_MAJOR, 3);
+    glfwWindowHint(GLFW_CONTEXT_VERSION_MINOR, 3);
+    glfwWindowHint(GLFW_OPENGL_PROFILE, GLFW_OPENGL_CORE_PROFILE);
+    GLFWwindow* window = glfwCreateWindow(1280, 720, "Waterfall", nullptr, nullptr);
+    if (!window) {
+        glfwTerminate();
+        return EXIT_FAILURE;
+    }
+    glfwMakeContextCurrent(window);
+    glfwSwapInterval(1);
 
-    auto* waterCloud = polyscope::registerPointCloud("water particles", water.x);
-    waterCloud->setPointRadius(P.spacing * 0.75, false);
-    waterCloud->setPointColor(glm::vec3(0.08f, 0.45f, 0.95f));
-    waterCloud->setMaterial("clay");
-
-    auto* sprayCloud = polyscope::registerPointCloud("splashing spray", spray.x);
-    sprayCloud->setPointRadius(P.spacing * 0.35, false);
-    sprayCloud->setPointColor(glm::vec3(0.75f, 0.92f, 1.0f));
-    sprayCloud->setMaterial("wax");
-
-    registerTerrain();
-
-    std::vector<glm::vec3> cloudPoints;
-    cloudPoints.reserve(static_cast<size_t>(P.nx) * P.ny * P.nz);
-    for (int k = 0; k < P.nz; ++k) {
-        for (int j = 0; j < P.ny; ++j) {
-            for (int i = 0; i < P.nx; ++i) {
-                cloudPoints.push_back(glm::vec3(
-                    static_cast<float>((i + 0.5) * P.gridH),
-                    static_cast<float>((j + 0.5) * P.gridH),
-                    static_cast<float>((k + 0.5) * P.gridH)));
-            }
-        }
+    if (!gladLoadGLLoader(reinterpret_cast<GLADloadproc>(glfwGetProcAddress))) {
+        glfwDestroyWindow(window);
+        glfwTerminate();
+        return EXIT_FAILURE;
     }
 
-    std::vector<float> cloudDensity(cloudPoints.size(), 0.0f);
-    std::vector<float> cloudOpacity(cloudPoints.size(), 0.0f);
-    auto* cloudCloud =
-        polyscope::registerPointCloud("spray cloud", cloudPoints);
-    cloudCloud->setPointRadius(P.gridH * 0.45, false);
-    cloudCloud->setPointColor(glm::vec3(0.65f, 0.82f, 1.0f));
-    cloudCloud->setMaterial("wax");
+    IMGUI_CHECKVERSION();
+    ImGui::CreateContext();
+    ImGui::StyleColorsDark();
+    ImGui_ImplGlfw_InitForOpenGL(window, true);
+    ImGui_ImplOpenGL3_Init("#version 330");
 
-    auto* cloudQuantity =
-        cloudCloud->addScalarQuantity("cloud density", cloudDensity);
-    cloudQuantity->setEnabled(true);
-    cloudQuantity->setColorMap("coolwarm");
-
-    auto* opacityQuantity =
-        cloudCloud->addScalarQuantity("cloud opacity", cloudOpacity);
-    opacityQuantity->setEnabled(false);
-    cloudCloud->setTransparencyQuantity(opacityQuantity);
-
+    Simulation simulation;
+    Params& params = simulation.params();
     bool running = true;
     bool stepRequested = false;
-    int substepsPerFrame = 1;
-    float uiDt = static_cast<float>(P.dt);
-    float uiGravityY = static_cast<float>(P.gravity.y());
-    float uiNu = static_cast<float>(P.nu);
-    float uiDragCoefficient = static_cast<float>(P.Cr);
-    float uiAirDensity = static_cast<float>(P.rhoAir);
-    float uiSprayLifetime = static_cast<float>(P.sprayLifetime);
-    float uiCloudBuoyancy = static_cast<float>(P.cloudBuoyancy);
-    float cloudOpacityScale = static_cast<float>(P.beta);
+    int substeps = 1;
+    float dt = static_cast<float>(params.dt);
+    float gravity = static_cast<float>(params.gravity.y());
+    float nu = static_cast<float>(params.nu);
+    float drag = static_cast<float>(params.Cr);
+    float airDensity = static_cast<float>(params.rhoAir);
+    float sprayLifetime = static_cast<float>(params.sprayLifetime);
+    float cloudBuoyancy = static_cast<float>(params.cloudBuoyancy);
 
-    polyscope::state::userCallback = [&]() {
+    GLuint program = createProgram();
+    glUseProgram(program);
+    GLint tintLocation = glGetUniformLocation(program, "tint");
+    GLuint vao, waterBuffer, sprayBuffer, cloudBuffer, terrainBuffer;
+    glGenVertexArrays(1, &vao);
+    glGenBuffers(1, &waterBuffer);
+    glGenBuffers(1, &sprayBuffer);
+    glGenBuffers(1, &cloudBuffer);
+    glGenBuffers(1, &terrainBuffer);
+
+    const std::vector<float> terrainPositions = {
+        -0.10f, 0.20f, -0.02f, 1.00f, 0.20f, -0.02f, 1.00f, 3.00f, -0.02f,
+        -0.10f, 0.20f, -0.02f, 1.00f, 3.00f, -0.02f, -0.10f, 3.00f, -0.02f,
+        1.00f, 0.00f, -0.02f, 4.00f, 0.00f, -0.02f, 4.00f, 0.20f, -0.02f,
+        1.00f, 0.00f, -0.02f, 4.00f, 0.20f, -0.02f, 1.00f, 0.20f, -0.02f,
+    };
+
+    while (!glfwWindowShouldClose(window)) {
+        glfwPollEvents();
+        int framebufferWidth, framebufferHeight;
+        glfwGetFramebufferSize(window, &framebufferWidth, &framebufferHeight);
+        glViewport(0, 0, framebufferWidth, framebufferHeight);
+
+        ImGui_ImplOpenGL3_NewFrame();
+        ImGui_ImplGlfw_NewFrame();
+        ImGui::NewFrame();
+
+        ImGui::SetNextWindowSize(ImVec2(300, 0), ImGuiCond_FirstUseEver);
+        ImGui::Begin("Simulation");
         ImGui::Checkbox("Running", &running);
-        ImGui::SliderInt("Substeps/frame", &substepsPerFrame, 1, 20);
-
+        ImGui::SliderInt("Substeps/frame", &substeps, 1, 20);
         ImGui::Separator();
-        ImGui::SliderFloat("Timestep", &uiDt, 0.0001f, 0.01f);
-        ImGui::SliderFloat("Gravity", &uiGravityY, -20.0f, 20.0f);
-        ImGui::SliderFloat("SPH viscosity", &uiNu, 0.0f, 0.5f);
-        ImGui::SliderFloat("Drag coefficient", &uiDragCoefficient, 0.0f, 2.0f);
-        ImGui::SliderFloat("Air density", &uiAirDensity, 0.0f, 3.0f);
-        ImGui::SliderFloat("Spray lifetime", &uiSprayLifetime, 0.1f, 5.0f);
-        ImGui::SliderFloat("Cloud buoyancy", &uiCloudBuoyancy, 0.0f, 0.02f);
-        ImGui::SliderFloat("Cloud density scale", &cloudOpacityScale, 1.0f, 2000.0f);
-        P.dt = uiDt;
-        P.gravity.y() = uiGravityY;
-        P.nu = uiNu;
-        P.Cr = uiDragCoefficient;
-        P.rhoAir = uiAirDensity;
-        P.sprayLifetime = uiSprayLifetime;
-        P.cloudBuoyancy = uiCloudBuoyancy;
-
-        if (ImGui::Button("Step")) {
+        ImGui::SliderFloat("Timestep", &dt, 0.0001f, 0.01f);
+        ImGui::SliderFloat("Gravity", &gravity, -20.0f, 20.0f);
+        ImGui::SliderFloat("SPH viscosity", &nu, 0.0f, 0.5f);
+        ImGui::SliderFloat("Drag coefficient", &drag, 0.0f, 2.0f);
+        ImGui::SliderFloat("Air density", &airDensity, 0.0f, 3.0f);
+        ImGui::SliderFloat("Spray lifetime", &sprayLifetime, 0.1f, 5.0f);
+        ImGui::SliderFloat("Cloud buoyancy", &cloudBuoyancy, 0.0f, 0.02f);
+        if (ImGui::Button("Step"))
             stepRequested = true;
-        }
         ImGui::SameLine();
-        if (ImGui::Button("Reset")) {
+        if (ImGui::Button("Reset"))
             simulation.reset();
-        }
+        ImGui::End();
+
+        params.dt = dt;
+        params.gravity.y() = gravity;
+        params.nu = nu;
+        params.Cr = drag;
+        params.rhoAir = airDensity;
+        params.sprayLifetime = sprayLifetime;
+        params.cloudBuoyancy = cloudBuoyancy;
 
         if (running || stepRequested) {
-            int stepCount = running ? substepsPerFrame : 1;
-            for (int step = 0; step < stepCount; ++step) {
+            int count = running ? substeps : 1;
+            for (int i = 0; i < count; ++i)
                 simulation.step();
-            }
             stepRequested = false;
         }
 
-        if (waterCloud->nPoints() != water.size()) {
-            waterCloud->remove();
-            waterCloud = polyscope::registerPointCloud("water particles", water.x);
-            waterCloud->setPointRadius(P.spacing * 0.75, false);
-            waterCloud->setPointColor(glm::vec3(0.08f, 0.45f, 0.95f));
-            waterCloud->setMaterial("clay");
-        } else {
-            waterCloud->updatePointPositions(water.x);
-        }
+        const WaterParticles& water = simulation.waterParticles();
+        const SprayParticles& spray = simulation.sprayParticles();
+        const MACGrid& grid = simulation.sprayCloud();
 
-        if (sprayCloud->nPoints() != spray.size()) {
-            sprayCloud->remove();
-            sprayCloud = polyscope::registerPointCloud("splashing spray", spray.x);
-            sprayCloud->setPointRadius(P.spacing * 0.35, false);
-            sprayCloud->setPointColor(glm::vec3(0.75f, 0.92f, 1.0f));
-            sprayCloud->setMaterial("wax");
-        } else {
-            sprayCloud->updatePointPositions(spray.x);
-        }
+        std::vector<float> waterPositions;
+        waterPositions.reserve(water.size() * 3);
+        for (const Eigen::Vector3d& position : water.x)
+            waterPositions.insert(waterPositions.end(),
+                                  {static_cast<float>(position.x()),
+                                   static_cast<float>(position.y()),
+                                   static_cast<float>(position.z())});
 
-        const std::vector<double>& density = grid.density();
-        cloudDensity.resize(density.size());
-        cloudOpacity.resize(density.size());
-        for (size_t i = 0; i < density.size(); ++i) {
-            const float normalized =
-                std::clamp(static_cast<float>(density[i]) / cloudOpacityScale,
-                           0.0f, 1.0f);
-            cloudDensity[i] = normalized;
-            cloudOpacity[i] = normalized;
-        }
-        cloudQuantity->values.ensureHostBufferAllocated();
-        cloudQuantity->values.data = cloudDensity;
-        cloudQuantity->values.markHostBufferUpdated();
+        std::vector<float> sprayPositions;
+        sprayPositions.reserve(spray.size() * 3);
+        for (const Eigen::Vector3d& position : spray.x)
+            sprayPositions.insert(sprayPositions.end(),
+                                  {static_cast<float>(position.x()),
+                                   static_cast<float>(position.y()),
+                                   static_cast<float>(position.z())});
 
-        opacityQuantity->values.ensureHostBufferAllocated();
-        opacityQuantity->values.data = cloudOpacity;
-        opacityQuantity->values.markHostBufferUpdated();
-    };
+        std::vector<float> cloudPositions;
+        cloudPositions.reserve(grid.density().size() * 3);
+        for (int k = 0; k < params.nz; ++k)
+            for (int j = 0; j < params.ny; ++j)
+                for (int i = 0; i < params.nx; ++i) {
+                    float density = static_cast<float>(
+                        grid.density()[i + params.nx * (j + params.ny * k)]);
+                    if (density > 0.001f)
+                        cloudPositions.insert(cloudPositions.end(),
+                                              {(i + 0.5f) * static_cast<float>(params.gridH),
+                                               (j + 0.5f) * static_cast<float>(params.gridH),
+                                               (k + 0.5f) * static_cast<float>(params.gridH)});
+                }
 
-    polyscope::show();
+        glClearColor(0.04f, 0.055f, 0.08f, 1.0f);
+        glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+        glEnable(GL_PROGRAM_POINT_SIZE);
+        glUseProgram(program);
+
+        glBindVertexArray(vao);
+        glBindBuffer(GL_ARRAY_BUFFER, terrainBuffer);
+        glBufferData(GL_ARRAY_BUFFER, terrainPositions.size() * sizeof(float),
+                     terrainPositions.data(), GL_STATIC_DRAW);
+        glEnableVertexAttribArray(0);
+        glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, 0, nullptr);
+        glUniform4f(tintLocation, 0.42f, 0.38f, 0.32f, 1.0f);
+        glDrawArrays(GL_TRIANGLES, 0,
+                     static_cast<GLsizei>(terrainPositions.size() / 3));
+
+        drawArrays(vao, cloudBuffer, cloudPositions,
+                   static_cast<GLsizei>(cloudPositions.size() / 3),
+                   program, tintLocation, 0.55f, 0.75f, 1.0f);
+        drawArrays(vao, sprayBuffer, sprayPositions,
+                   static_cast<GLsizei>(sprayPositions.size() / 3),
+                   program, tintLocation, 0.75f, 0.92f, 1.0f);
+        drawArrays(vao, waterBuffer, waterPositions,
+                   static_cast<GLsizei>(waterPositions.size() / 3),
+                   program, tintLocation, 0.08f, 0.45f, 0.95f);
+
+        ImGui::Render();
+        ImGui_ImplOpenGL3_RenderDrawData(ImGui::GetDrawData());
+        glfwSwapBuffers(window);
+    }
+
+    glDeleteBuffers(1, &terrainBuffer);
+    glDeleteBuffers(1, &cloudBuffer);
+    glDeleteBuffers(1, &sprayBuffer);
+    glDeleteBuffers(1, &waterBuffer);
+    glDeleteVertexArrays(1, &vao);
+    glDeleteProgram(program);
+    ImGui_ImplOpenGL3_Shutdown();
+    ImGui_ImplGlfw_Shutdown();
+    ImGui::DestroyContext();
+    glfwDestroyWindow(window);
+    glfwTerminate();
+    return EXIT_SUCCESS;
 }

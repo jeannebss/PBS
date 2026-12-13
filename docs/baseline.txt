@@ -1,0 +1,12 @@
+Waterfall Sprint 1 regression baseline
+
+Recorded from the Eigen/Polyscope implementation before the GLFW replacement.
+Fixed seed: 0
+Fixed parameters: P.dt=0.002
+Steps: 300
+
+water_count=1350
+spray_count=20000
+centroid=0.868951558,2.760012025,0.775000000
+max_speed=5.401365947
+cloud_density_total=23619177.093765166

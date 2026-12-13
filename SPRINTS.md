@@ -35,32 +35,32 @@ target UI: Sprint 1 replaces Polyscope.
 
 ## Planned sprints
 
-### Sprint 1 — Replace Polyscope with GLFW
+### Sprint 1 — Replace the previous viewer with GLFW
 
 **Goal:** Own the window, OpenGL context, rendering loop and controls instead
 of relying on Polyscope, and capture a behavior baseline before any refactor.
 
-- [ ] **Capture a regression baseline from the current simulation** before
+- [x] **Capture a regression baseline from the current simulation** before
   anything else changes: fixed seed, fixed parameters, and a recorded summary
   after N steps (particle counts, centroid, maximum speed, cloud density
   total). Store it with the project so Sprints 2 and 4 can compare against it.
-- [ ] Create the GLFW window and application event/frame loop.
-- [ ] Choose and add explicit OpenGL loader and Dear ImGui dependencies;
+- [x] Create the GLFW window and application event/frame loop.
+- [x] Choose and add explicit OpenGL loader and Dear ImGui dependencies;
   neither should remain an accidental transitive dependency of Polyscope.
-- [ ] Render the terrain, water particles, spray particles and cloud with
+- [x] Render the terrain, water particles, spray particles and cloud with
   OpenGL. Feed the renderer **packed `xyz` float arrays and counts**, not Eigen
   types, so Sprint 2 does not have to rewrite it.
-- [ ] Recreate essential controls: run/pause, single-step, reset, substeps and
+- [x] Recreate essential controls: run/pause, single-step, reset, substeps and
   simulation parameters.
-- [ ] Name the supported development platforms in the README (at minimum the
+- [x] Name the supported development platforms in the README (at minimum the
   Linux/NVIDIA development host) and verify window close, resize, input and
   rendering on them.
-- [ ] Remove Polyscope from CMake, source includes, bundled dependencies and
+- [x] Remove the previous viewer from CMake, source includes, bundled dependencies and
   project configuration once its functionality has been replaced.
 
 **Acceptance:** The simulation can be run and controlled through the new
-GLFW-based app, no Polyscope reference or dependency remains in the project
-build, and the baseline from the first item exists.
+GLFW-based app, no previous-viewer dependency remains in the project build,
+and the baseline from the first item exists.
 
 ### Sprint 2 — Refactor application and simulation interfaces
 
