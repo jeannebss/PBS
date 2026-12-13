@@ -5,6 +5,7 @@ Injector::Injector(const Params& P, WaterParticles& water, const Scene& scene)
     : P(P), water(water), scene(scene) {
     injectDt = P.flowColumnGap * P.spacing / P.flowVelocity.norm();
     clock = injectDt;
+    layers = P.dim == 2 ? 1 : P.flowWidthNumber;
 }
 
 void Injector::step() {
@@ -31,10 +32,11 @@ void Injector::prefill() {
     double xEnd   = P.flowPos.x() + P.flowPrefillLength;
     for (double x = xStart; x <= xEnd; x += P.spacing) {
         double baseY = scene.surfaceY(x) + 0.5 * P.spacing;
-        for (int i = 0; i < P.flowParticleNumber; ++i) {
-            Eigen::Vector3d pos(x, baseY + i * P.spacing, P.flowPos.z());
-            water.addParticle(pos, P.flowVelocity);
-        }
+        for (int i = 0; i < layers; ++i)
+            for (int j = 0; j < P.flowParticleNumber; ++j) {
+                Eigen::Vector3d pos(x, baseY + j * P.spacing, P.flowPos.z() + i * P.spacing);
+                water.addParticle(pos, P.flowVelocity);
+            }
     }
 }
 
@@ -55,7 +57,7 @@ size_t Injector::drainBasin() {
 }
 
 void Injector::injectColumn() {
-    for (int i = 0; i < P.flowParticleNumber; ++i) {
-        water.addParticle(P.flowPos + Eigen::Vector3d(0, i * P.spacing, 0), P.flowVelocity);
-    }
+    for (int i = 0; i < layers; ++i)
+        for (int j = 0; j < P.flowParticleNumber; ++j)
+            water.addParticle(P.flowPos + Eigen::Vector3d(0, j * P.spacing, i * P.spacing), P.flowVelocity);
 }

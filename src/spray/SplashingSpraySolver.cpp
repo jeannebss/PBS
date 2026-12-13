@@ -16,8 +16,8 @@ void SplashingSpraySolver::step() {
 }
 
 void SplashingSpraySolver::generateFromIsolatedWater() {
-    for (size_t i = 0; i < waterParticles.size(); ++i) {
-        if (waterParticles.type[i] == PType::Isolated) {
+    for (size_t i = 0; i < waterParticles.size() && sprayParticles.size() < P.maxSpray; ++i) {
+        if (waterParticles.type[i] == PType::Isolated && waterParticles.x[i].x() > scene.cliffEdgeX()) {
             sprayParticles.x.push_back(waterParticles.x[i]);
             sprayParticles.v.push_back(waterParticles.v[i]);
             sprayParticles.age.push_back(0.0);

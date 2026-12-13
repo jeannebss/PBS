@@ -18,6 +18,7 @@ class Injector {
 
         double injectDt;
         double clock;
+        int layers;
 
         void injectColumn();
 };
