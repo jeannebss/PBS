@@ -1,4 +1,4 @@
-#include "grid/MACGrid.h"
+#include "sim/backends/eigen/grid/MACGrid.h"
 
 #include <cmath>
 
@@ -8,10 +8,10 @@
 
 namespace {
 // Entry (i, j, k) of each array sits at world position ((i, j, k) + offset) * h.
-const Eigen::Vector3d kOffsetX(0.0, 0.5, 0.5);    // m_x faces
-const Eigen::Vector3d kOffsetY(0.5, 0.0, 0.5);    // m_y faces
-const Eigen::Vector3d kOffsetZ(0.5, 0.5, 0.0);    // m_z faces
-const Eigen::Vector3d kOffsetCell(0.5, 0.5, 0.5); // cell centres
+const Vec3 kOffsetX(0.0, 0.5, 0.5);    // m_x faces
+const Vec3 kOffsetY(0.5, 0.0, 0.5);    // m_y faces
+const Vec3 kOffsetZ(0.5, 0.5, 0.0);    // m_z faces
+const Vec3 kOffsetCell(0.5, 0.5, 0.5); // cell centres
 } // namespace
 
 template <typename Fn>
@@ -30,11 +30,11 @@ MACGrid::MACGrid(const Params &P)
     : n_x(P.nx), n_y(P.ny), n_z(P.nz), m_cellSize(P.gridH), m_x(n_x + 1, n_y, n_z), m_y(n_x, n_y + 1, n_z),
       m_z(n_x, n_y, n_z + 1), m_xNew(m_x), m_yNew(m_y), m_zNew(m_z), m_density(n_x, n_y, n_z), m_densityNew(m_density),
       m_pressure(n_x, n_y, n_z), m_divergence(n_x, n_y, n_z), m_solid(n_x, n_y, n_z, 0), m_sprayCount(n_x, n_y, n_z, 0),
-      m_spraySum(n_x, n_y, n_z, Eigen::Vector3d::Zero()) {
+      m_spraySum(n_x, n_y, n_z, Vec3{}) {
     buildPressureMatrix();
 }
 
-void MACGrid::setSolids(const std::function<double(const Eigen::Vector3d &)> &sdf) {
+void MACGrid::setSolids(const std::function<double(const Vec3 &)> &sdf) {
     // A cell is solid when its centre is inside the terrain.
     for (int k = 0; k < n_z; ++k)
         for (int j = 0; j < n_y; ++j)
@@ -49,12 +49,12 @@ void MACGrid::setSolids(const std::function<double(const Eigen::Vector3d &)> &sd
 
 void MACGrid::clearSources() {
     m_sprayCount.fill(0);
-    m_spraySum.fill(Eigen::Vector3d::Zero());
+    m_spraySum.fill(Vec3{});
 }
 
 void MACGrid::splatSpray(const SprayParticles &s) {
     for (size_t d = 0; d < s.size(); d++) {
-        const Eigen::Vector3d g = s.x[d] / m_cellSize;
+        const Vec3 g = s.x[d] / m_cellSize;
 
         // Skip droplets outside the grid
         if (!(g.x() >= 0.0 && g.x() < n_x && g.y() >= 0.0 && g.y() < n_y && g.z() >= 0.0 && g.z() < n_z))
@@ -69,8 +69,8 @@ void MACGrid::splatSpray(const SprayParticles &s) {
     }
 }
 
-Eigen::Vector3d MACGrid::sampleVelocity(const Eigen::Vector3d &x) const {
-    return Eigen::Vector3d(sample(m_x, kOffsetX, x), sample(m_y, kOffsetY, x), sample(m_z, kOffsetZ, x));
+Vec3 MACGrid::sampleVelocity(const Vec3 &x) const {
+    return Vec3(sample(m_x, kOffsetX, x), sample(m_y, kOffsetY, x), sample(m_z, kOffsetZ, x));
 }
 
 void MACGrid::step(const Params &P) {
@@ -139,9 +139,9 @@ void MACGrid::addForces(const Params &P) {
 }
 
 void MACGrid::advectVelocity(double dt) {
-    auto advect = [&](const Field3 &f, Field3 &fNew, const Eigen::Vector3d &offset, int axis) {
+    auto advect = [&](const Field3 &f, Field3 &fNew, const Vec3 &offset, int axis) {
         forEachFace(axis, [&](const Face &face) {
-            const Eigen::Vector3d X = (Eigen::Vector3d(face.i, face.j, face.k) + offset) * m_cellSize;
+            const Vec3 X = (Vec3(face.i, face.j, face.k) + offset) * m_cellSize;
             fNew(face.i, face.j, face.k) = sample(f, offset, X - dt * sampleVelocity(X));
         });
     };
@@ -271,8 +271,8 @@ void MACGrid::subtractPressureGradient(const Params &P) {
 void MACGrid::advectDensity(const Params &P) {
     // Same backtrace as advectVelocity, from the cell centres, then fade
     // (paper B4: the cloud is removed after a constant time).
-    const Eigen::Vector3d lo = Eigen::Vector3d::Zero();
-    const Eigen::Vector3d hi = Eigen::Vector3d(n_x, n_y, n_z) * m_cellSize;
+    const Vec3 lo = Vec3{};
+    const Vec3 hi = Vec3(n_x, n_y, n_z) * m_cellSize;
 
     for (int k = 0; k < m_density.nz; ++k)
       for (int j = 0; j < m_density.ny; ++j)
@@ -282,14 +282,14 @@ void MACGrid::advectDensity(const Params &P) {
                 continue;
               }
 
-              const Eigen::Vector3d X = cellCenter(i, j, k);
-              const Eigen::Vector3d from = X - P.dt * sampleVelocity(X);
+              const Vec3 X = cellCenter(i, j, k);
+              const Vec3 from = X - P.dt * sampleVelocity(X);
 
               // Air from outside the domain carries no cloud (instead of
               // clamping, which would smear density in from the edges).
               const bool outside =
-                (from.array() < lo.array()).any() ||
-                (from.array() > hi.array()).any();
+                from.x() < lo.x() || from.y() < lo.y() || from.z() < lo.z() ||
+                from.x() > hi.x() || from.y() > hi.y() || from.z() > hi.z();
 
               m_densityNew(i, j, k) =
                   outside ? 0.0 :
@@ -316,10 +316,10 @@ void MACGrid::enforceBoundaries() {
 
 // ---- Helpers ----
 
-double MACGrid::sample(const Field3 &f, const Eigen::Vector3d &offset, const Eigen::Vector3d &x) const {
+double MACGrid::sample(const Field3 &f, const Vec3 &offset, const Vec3 &x) const {
     // Trilinear. Clamping gives points outside the domain the boundary value,
     // and with nz == 1 makes the z interpolation drop out.
-    Eigen::Vector3d g = x / m_cellSize - offset;
+    Vec3 g = x / m_cellSize - offset;
     g.x() = std::max(0.0, std::min(g.x(), (double)(f.nx - 1)));
     g.y() = std::max(0.0, std::min(g.y(), (double)(f.ny - 1)));
     g.z() = std::max(0.0, std::min(g.z(), (double)(f.nz - 1)));
@@ -344,8 +344,8 @@ double MACGrid::sample(const Field3 &f, const Eigen::Vector3d &offset, const Eig
            f(i1, j1, k1) * tx * ty * tz;
 }
 
-Eigen::Vector3d MACGrid::cellCenter(int i, int j, int k) const {
-    return (Eigen::Vector3d(i, j, k) + kOffsetCell) * m_cellSize;
+Vec3 MACGrid::cellCenter(int i, int j, int k) const {
+    return (Vec3(i, j, k) + kOffsetCell) * m_cellSize;
 }
 
 MACGrid::CellType MACGrid::cellType(int i, int j, int k) const {

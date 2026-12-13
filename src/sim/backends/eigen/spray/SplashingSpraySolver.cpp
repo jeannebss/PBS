@@ -30,24 +30,24 @@ void SplashingSpraySolver::integrateSpray() {
     const double radius = 0.5 * diameter;
     const double volume = std::numbers::pi * diameter * diameter * diameter / 6.0;
     const double area = std::numbers::pi * radius * radius;
-    const Eigen::Vector3d buoyancy = P.gravity * (1.0 - P.rhoAir / P.rho0);
+    const Vec3 buoyancy = P.gravity * (1.0 - P.rhoAir / P.rho0);
 
     for (size_t i = 0; i < sprayParticles.size(); ++i) {
         sprayParticles.age[i] += P.dt;
 
-        const Eigen::Vector3d airVelocity = grid.sampleVelocity(sprayParticles.x[i]);
-        const Eigen::Vector3d relativeVelocity =
+        const Vec3 airVelocity = grid.sampleVelocity(sprayParticles.x[i]);
+        const Vec3 relativeVelocity =
             sprayParticles.v[i] - airVelocity;
 
-        const Eigen::Vector3d dragAcceleration =
+        const Vec3 dragAcceleration =
             -0.5 * area * P.rhoAir * P.Cr *
             relativeVelocity.norm() * relativeVelocity /
             (P.rho0 * volume);
 
         sprayParticles.v[i] += (buoyancy + dragAcceleration) * P.dt;
-        Eigen::Vector3d from = sprayParticles.x[i];
+        Vec3 from = sprayParticles.x[i];
         sprayParticles.x[i] += sprayParticles.v[i] * P.dt;
-        Eigen::Vector3d closest, normal;
+        Vec3 closest, normal;
         if (scene.segmentIntersectsSolid(from, sprayParticles.x[i], closest, normal)) {
             sprayParticles.x[i] = closest;
             double vn = sprayParticles.v[i].dot(normal);
@@ -59,7 +59,7 @@ void SplashingSpraySolver::integrateSpray() {
     }
 }
 
-bool SplashingSpraySolver::isOutsideBounds(const Eigen::Vector3d& position) const {
+bool SplashingSpraySolver::isOutsideBounds(const Vec3& position) const {
     for (int dim = 0; dim < P.dim; ++dim) {
         if (position[dim] < P.boxMin[dim] ||
             position[dim] > P.boxMax[dim]) {
@@ -70,8 +70,8 @@ bool SplashingSpraySolver::isOutsideBounds(const Eigen::Vector3d& position) cons
 }
 
 bool SplashingSpraySolver::handleSceneCollision(size_t particleIndex) {
-    Eigen::Vector3d closest;
-    Eigen::Vector3d normal;
+    Vec3 closest;
+    Vec3 normal;
     if (!scene.insideSolid(sprayParticles.x[particleIndex], closest, normal)) {
         return false;
     }

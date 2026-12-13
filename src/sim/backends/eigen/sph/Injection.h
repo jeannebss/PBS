@@ -1,7 +1,7 @@
 #pragma once
-#include "Params.h"
-#include "Scene.h"
-#include "Types.h"
+#include "sim/Params.h"
+#include "sim/Scene.h"
+#include "sim/backends/eigen/Types.h"
 
 class Injector {
     public:

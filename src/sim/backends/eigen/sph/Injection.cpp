@@ -21,7 +21,7 @@ void Injector::holdInlet() {
     double yMin = P.flowPos.y() - 0.5 * P.spacing;
     double yMax = P.flowPos.y() + (P.flowParticleNumber - 0.5) * P.spacing;
     for (size_t i = 0; i < water.size(); ++i) {
-        const Eigen::Vector3d& x = water.x[i];
+        const Vec3& x = water.x[i];
         if (x.x() < xMax && x.y() > yMin && x.y() < yMax)
             water.v[i] = P.flowVelocity;
     }
@@ -34,7 +34,7 @@ void Injector::prefill() {
         double baseY = scene.surfaceY(x) + 0.5 * P.spacing;
         for (int i = 0; i < layers; ++i)
             for (int j = 0; j < P.flowParticleNumber; ++j) {
-                Eigen::Vector3d pos(x, baseY + j * P.spacing, P.flowPos.z() + i * P.spacing);
+                Vec3 pos{x, baseY + j * P.spacing, P.flowPos.z() + i * P.spacing};
                 water.addParticle(pos, P.flowVelocity);
             }
     }
@@ -59,5 +59,5 @@ size_t Injector::drainBasin() {
 void Injector::injectColumn() {
     for (int i = 0; i < layers; ++i)
         for (int j = 0; j < P.flowParticleNumber; ++j)
-            water.addParticle(P.flowPos + Eigen::Vector3d(0, j * P.spacing, i * P.spacing), P.flowVelocity);
+            water.addParticle(P.flowPos + Vec3(0, j * P.spacing, i * P.spacing), P.flowVelocity);
 }

@@ -38,6 +38,19 @@ application. The window and ImGui controls own the frame loop, while the current
 Eigen-backed simulation remains unchanged until Sprint 2. The application packs
 particle positions into `xyz` float arrays before upload.
 
+## Sprint 2 implementation audit
+
+- SPH neighbor search: the Eigen backend rebuilds a 3D spatial hash each step
+  and examines the nine neighboring cells in 3D (three in 2D).
+- Cloud discretization: the Eigen backend uses a staggered MAC grid for face
+  velocities and cell-centered pressure/density arrays.
+- Pressure solve: the Eigen backend uses Eigen's sparse conjugate-gradient solver
+  with 200 iterations and relative residual tolerance `1e-5`.
+
+Baseline tolerance after 300 steps: each centroid component differs by at most
+`2e-6`, maximum speed by at most `2e-6`, and cloud density total by at most
+`2e-4`. Views remain borrowed and invalidated by `step` and `reset`.
+
 Waterfall is a real-time 3D fluid and spray visualization. The simulation has
 four coupled pieces:
 

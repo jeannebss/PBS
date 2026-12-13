@@ -1,8 +1,8 @@
 #pragma once
-#include "Params.h"
-#include "Types.h"
-#include "grid/MACGrid.h"
-#include "Scene.h"
+#include "sim/Params.h"
+#include "sim/backends/eigen/Types.h"
+#include "sim/backends/eigen/grid/MACGrid.h"
+#include "sim/Scene.h"
 
 class SplashingSpraySolver {
 
@@ -18,7 +18,7 @@ private:
 
     void generateFromIsolatedWater();
     void integrateSpray();
-    bool isOutsideBounds(const Eigen::Vector3d& position) const;
+    bool isOutsideBounds(const Vec3& position) const;
     bool handleSceneCollision(size_t particleIndex);
     void removeExpiredAndOutOfBoundsParticles();
     void updateSprayCloud();

@@ -1,34 +1,26 @@
 #pragma once
+#include "sim/Params.h"
+#include "sim/Scene.h"
+#include "sim/SimulationBackend.h"
+#include "sim/Types.h"
 
-#include "Params.h"
-#include "Scene.h"
-#include "Types.h"
-#include "grid/MACGrid.h"
-#include "sph/Injection.h"
-#include "sph/SPHSolver.h"
-#include "spray/SplashingSpraySolver.h"
+#include <memory>
 
 class Simulation {
 public:
     Simulation();
 
+    bool available() const;
     void reset();
     void step();
+    const SimulationView& view();
 
     Params& params();
     const Params& params() const;
 
-    WaterParticles& waterParticles();
-    SprayParticles& sprayParticles();
-    MACGrid& sprayCloud();
-
 private:
     Params P;
     Scene scene;
-    WaterParticles water;
-    SprayParticles spray;
-    MACGrid grid;
-    Injector injector;
-    SPH sph;
-    SplashingSpraySolver spraySolver;
+    std::unique_ptr<SimulationBackend> backend;
+    mutable SimulationView currentView;
 };

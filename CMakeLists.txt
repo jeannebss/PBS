@@ -55,8 +55,8 @@ find_package(OpenMP)
 # Simulation code: everything in src/ except main.cpp, shared by all programs
 # ---------------------------------------------------------------------------
 file(GLOB_RECURSE WATERFALL_SOURCES CONFIGURE_DEPENDS
-    "${CMAKE_CURRENT_SOURCE_DIR}/src/*.cpp")
-list(FILTER WATERFALL_SOURCES EXCLUDE REGEX "/src/main\\.cpp$")
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/sim/*.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/sim/backends/eigen/*.cpp")
 
 add_library(waterfall_core STATIC ${WATERFALL_SOURCES})
 
@@ -80,6 +80,7 @@ endif()
 # Full waterfall simulation.
 add_executable(waterfall src/main.cpp)
 target_link_libraries(waterfall PRIVATE waterfall_core glfw glad imgui)
+target_sources(waterfall PRIVATE src/app/App.cpp)
 
 add_executable(waterfall_baseline tools/baseline.cpp)
 target_link_libraries(waterfall_baseline PRIVATE waterfall_core)

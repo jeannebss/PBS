@@ -1,4 +1,4 @@
-#include "sim/Simulation.h"
+#include "app/App.h"
 
 #include <glad/glad.h>
 #include <GLFW/glfw3.h>
@@ -109,8 +109,8 @@ int main() {
     ImGui_ImplGlfw_InitForOpenGL(window, true);
     ImGui_ImplOpenGL3_Init("#version 330");
 
-    Simulation simulation;
-    Params& params = simulation.params();
+    App app;
+    Params& params = app.params();
     bool running = true;
     bool stepRequested = false;
     int substeps = 1;
@@ -165,7 +165,7 @@ int main() {
             stepRequested = true;
         ImGui::SameLine();
         if (ImGui::Button("Reset"))
-            simulation.reset();
+            app.reset();
         ImGui::End();
 
         params.dt = dt;
@@ -179,43 +179,43 @@ int main() {
         if (running || stepRequested) {
             int count = running ? substeps : 1;
             for (int i = 0; i < count; ++i)
-                simulation.step();
+                app.step();
             stepRequested = false;
         }
 
-        const WaterParticles& water = simulation.waterParticles();
-        const SprayParticles& spray = simulation.sprayParticles();
-        const MACGrid& grid = simulation.sprayCloud();
-
+        const SimulationView& view = app.view();
         std::vector<float> waterPositions;
-        waterPositions.reserve(water.size() * 3);
-        for (const Eigen::Vector3d& position : water.x)
-            waterPositions.insert(waterPositions.end(),
-                                  {static_cast<float>(position.x()),
-                                   static_cast<float>(position.y()),
-                                   static_cast<float>(position.z())});
+        if (view.waterPositions.memorySpace == MemorySpace::Host &&
+            view.waterPositions.data != nullptr) {
+            waterPositions.assign(view.waterPositions.data,
+                                  view.waterPositions.data +
+                                      view.waterPositions.length);
+        }
 
         std::vector<float> sprayPositions;
-        sprayPositions.reserve(spray.size() * 3);
-        for (const Eigen::Vector3d& position : spray.x)
-            sprayPositions.insert(sprayPositions.end(),
-                                  {static_cast<float>(position.x()),
-                                   static_cast<float>(position.y()),
-                                   static_cast<float>(position.z())});
+        if (view.sprayPositions.memorySpace == MemorySpace::Host &&
+            view.sprayPositions.data != nullptr) {
+            sprayPositions.assign(view.sprayPositions.data,
+                                  view.sprayPositions.data +
+                                      view.sprayPositions.length);
+        }
 
         std::vector<float> cloudPositions;
-        cloudPositions.reserve(grid.density().size() * 3);
-        for (int k = 0; k < params.nz; ++k)
-            for (int j = 0; j < params.ny; ++j)
-                for (int i = 0; i < params.nx; ++i) {
-                    float density = static_cast<float>(
-                        grid.density()[i + params.nx * (j + params.ny * k)]);
+        cloudPositions.reserve(view.cloudDensity.length * 3);
+        if (view.cloudDensity.memorySpace == MemorySpace::Host &&
+            view.cloudDensity.data != nullptr) {
+            for (int k = 0; k < view.cloudNz; ++k)
+                for (int j = 0; j < view.cloudNy; ++j)
+                    for (int i = 0; i < view.cloudNx; ++i) {
+                    float density = view.cloudDensity.data[
+                        i + view.cloudNx * (j + view.cloudNy * k)];
                     if (density > 0.001f)
                         cloudPositions.insert(cloudPositions.end(),
-                                              {(i + 0.5f) * static_cast<float>(params.gridH),
-                                               (j + 0.5f) * static_cast<float>(params.gridH),
-                                               (k + 0.5f) * static_cast<float>(params.gridH)});
+                                              {(i + 0.5f) * static_cast<float>(view.cloudSpacing),
+                                               (j + 0.5f) * static_cast<float>(view.cloudSpacing),
+                                               (k + 0.5f) * static_cast<float>(view.cloudSpacing)});
                 }
+        }
 
         glClearColor(0.04f, 0.055f, 0.08f, 1.0f);
         glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);

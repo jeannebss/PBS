@@ -9,8 +9,8 @@
 #include <Eigen/Core>
 #include <Eigen/SparseCore>
 
-#include "Params.h"
-#include "Types.h"
+#include "sim/Params.h"
+#include "sim/backends/eigen/Types.h"
 
 // 3D array in one flat vector, x fastest: (i, j, k) is at i + nx * (j + ny * k).
 template <typename T>
@@ -41,7 +41,7 @@ public:
     explicit MACGrid(const Params& P);
 
     // Cells whose centre has sdf < 0 become solid. Call again when the terrain changes.
-    void setSolids(const std::function<double(const Eigen::Vector3d&)>& sdf);
+    void setSolids(const std::function<double(const Vec3&)>& sdf);
 
     // Every step: clearSources() -> splatSpray(spray) -> step(P).
     void clearSources();
@@ -50,7 +50,7 @@ public:
     void splatSpray(const SprayParticles& s);
 
     // Air velocity at x (u_a in Eq. 18); outside the domain, the boundary value.
-    Eigen::Vector3d sampleVelocity(const Eigen::Vector3d& x) const;
+    Vec3 sampleVelocity(const Vec3& x) const;
 
     // One step of the paper's algorithm (steps 1-6), then moves the cloud.
     void step(const Params& P);
@@ -89,9 +89,9 @@ protected:
     // ---- Helpers ----
 
     // Trilinear interpolation of f at x, where entry (i, j, k) sits at ((i, j, k) + offset) * h.
-    double sample(const Field3& f, const Eigen::Vector3d& offset, const Eigen::Vector3d& x) const;
+    double sample(const Field3& f, const Vec3& offset, const Vec3& x) const;
 
-    Eigen::Vector3d cellCenter(int i, int j, int k) const;
+    Vec3 cellCenter(int i, int j, int k) const;
 
     // Also valid one step outside the grid; decides which domain sides are open.
     CellType cellType(int i, int j, int k) const;
@@ -118,7 +118,7 @@ protected:
     Array3<std::uint8_t> m_solid;  // 1 inside the terrain
 
     Array3<int> m_sprayCount;            // n(x) in Eq. 20: droplets per cell
-    Array3<Eigen::Vector3d> m_spraySum;  // sum of their velocities
+    Array3<Vec3> m_spraySum;  // sum of their velocities
 
     int m_pressureIterations = 200;     // max CG iterations per step
     double m_pressureTolerance = 1e-5;  // relative: stop once |A p - b| <= tol * |b|

@@ -1,7 +1,7 @@
 #pragma once
+#include "sim/Types.h"
 #include <numbers>
 #include <cmath>
-#include <Eigen/Dense>
 
 struct Kernel {
 	double h;
@@ -21,20 +21,20 @@ struct Kernel {
 	}
 
 	//density
-	double Wd(const Eigen::Vector3d& r) const {
-		return (r.norm() < h) ? cWd * std::pow(h * h - r.squaredNorm(), 3) : 0;
+	double Wd(const Vec3& r) const {
+		return (r.norm() < h) ? cWd * std::pow(h * h - dot(r, r), 3) : 0;
 	}
 
 	//pressure force
-	Eigen::Vector3d DWp(const Eigen::Vector3d& r) const {
+	Vec3 DWp(const Vec3& r) const {
 		double rn = r.norm();
 		if (rn < 1e-9 || rn >= h)
-			return Eigen::Vector3d::Zero();
+			return Vec3{};
 		return cDWp * (h - rn) * (h - rn) * r / rn;
 	}
 
 	//viscosity force
-	double DWv(const Eigen::Vector3d& r) const {
+	double DWv(const Vec3& r) const {
 		return (r.norm() < h) ? cDWv * (h - r.norm()) : 0;
 	}
 };

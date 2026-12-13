@@ -67,27 +67,27 @@ and the baseline from the first item exists.
 **Goal:** Establish the folder structure, component boundaries and
 backend-neutral data contract described in `ARCHITECTURE.md`.
 
-- [ ] **Audit the Eigen simulation against `ARCHITECTURE.md`** and reconcile
+- [x] **Audit the Eigen simulation against `ARCHITECTURE.md`** and reconcile
   the two. In particular confirm the cloud discretization (MAC grid versus
   cell-centered), the pressure solver, and the SPH neighbor search (spatial hash
   versus all-pairs). Fix whichever side is wrong, and add any missing work to
   this sprint.
-- [ ] Create the target folder layout: shared interface and types at the top of
+- [x] Create the target folder layout: shared interface and types at the top of
   `src/sim/`, the CPU backend in `src/sim/backends/eigen/`, and reserve
   `src/sim/backends/cuda/`.
-- [ ] Separate application, window/input, renderer and simulation-facade
+- [x] Separate application, window/input, renderer and simulation-facade
   responsibilities.
-- [ ] Define the backend interface for `available`, `reset`, `step` and `view`,
+- [x] Define the backend interface for `available`, `reset`, `step` and `view`,
   plus the backend factory declaration. The application and renderer stay
   independent of concrete solver types.
-- [ ] Define renderer-facing views with explicit counts, array lengths,
+- [x] Define renderer-facing views with explicit counts, array lengths,
   memory-space information and documented lifetimes.
-- [ ] Move Eigen types and Eigen-dependent data structures behind the CPU
+- [x] Move Eigen types and Eigen-dependent data structures behind the CPU
   backend boundary; keep shared parameters, scene data and interface types
   free of Eigen and CUDA types.
-- [ ] Implement the Eigen CPU backend behind the new interface and compare it
+- [x] Implement the Eigen CPU backend behind the new interface and compare it
   with the Sprint 1 baseline.
-- [ ] Document ownership, view invalidation and the include rules between
+- [x] Document ownership, view invalidation and the include rules between
   folders in `ARCHITECTURE.md`.
 
 **Acceptance:** The GLFW app uses only the simulation facade and its
