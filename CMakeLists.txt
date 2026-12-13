@@ -147,6 +147,11 @@ target_include_directories(waterfall_core PUBLIC
 target_compile_features(waterfall_core PUBLIC cxx_std_20)
 target_compile_definitions(waterfall_core PUBLIC
     GLFW_INCLUDE_NONE)
+# MSVC's <cmath> only defines M_PI & co. when _USE_MATH_DEFINES is set before
+# it is first included; define it target-wide (applies to nvcc too).
+if(MSVC)
+    target_compile_definitions(waterfall_core PUBLIC _USE_MATH_DEFINES)
+endif()
 target_link_libraries(waterfall_core PUBLIC
     glfw
     glad

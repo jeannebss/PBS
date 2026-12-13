@@ -268,6 +268,7 @@ void Renderer::drawGui(Simulation& sim) {
     waterfall::Params& P = sim.params();
 
     ImGui::Begin("Waterfall Controls");
+    ImGui::Text("FPS: %.1f", ImGui::GetIO().Framerate);
     ImGui::Text("Window: %d x %d (FB: %d x %d)",
                 m_params.windowWidth, m_params.windowHeight,
                 m_params.framebufferWidth, m_params.framebufferHeight);

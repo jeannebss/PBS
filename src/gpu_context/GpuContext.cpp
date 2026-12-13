@@ -3,6 +3,8 @@
 #include <cstdio>
 
 #if defined(WATERFALL_HAS_CUDA) && WATERFALL_HAS_CUDA
+// Including glad is necessary on Windows
+#include <glad/glad.h>
 #include <cuda_gl_interop.h>
 #include <cuda_runtime.h>
 #endif
