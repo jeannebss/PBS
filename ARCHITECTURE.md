@@ -1,0 +1,626 @@
+# Waterfall Architecture
+
+This document describes how Waterfall is organized: the folder structure, the
+backend interface, the data boundaries between components, and the lifetime and
+memory-safety rules that every consumer must follow. It also covers the
+runtime flow, the build, and known differences between the CPU and CUDA
+backends. It is a guide for changing the project. It does **not** claim that
+the two backends are numerically identical.
+
+> **Paths.** Source paths in this document use the **target folder layout**
+> from [section 2](#2-folder-structure), in which each backend lives in its
+> own folder. [Section 2.3](#23-current-to-target-mapping) maps every moved file
+> to its current location. Files under `app/`, `render/` and `gpu_context/` do
+> not move.
+
+## Contents
+
+1. [Project at a glance](#1-project-at-a-glance)
+2. [Folder structure](#2-folder-structure)
+3. [The backend interface](#3-the-backend-interface)
+4. [Data boundaries](#4-data-boundaries)
+5. [Lifetime](#5-lifetime)
+6. [Memory safety](#6-memory-safety)
+7. [Runtime data flow](#7-runtime-data-flow)
+8. [Component reference](#8-component-reference)
+9. [Backend builds and runtime behavior](#9-backend-builds-and-runtime-behavior)
+10. [Design rationale](#10-design-rationale)
+11. [Known differences and risks](#11-known-differences-and-risks)
+12. [Extension guidelines](#12-extension-guidelines)
+13. [Glossary](#13-glossary)
+
+---
+
+## 1. Project at a glance
+
+Waterfall is a real-time 3D fluid and spray visualization. The simulation has
+four coupled pieces:
+
+1. A **water particle system** using smoothed particle hydrodynamics (SPH).
+2. A continuous **inlet** that replenishes particles at the top of the cliff.
+3. **Spray droplets** spawned from newly isolated water particles.
+4. A **3D grid** representing the spray cloud and its air velocity.
+
+The application is split into a frontend, a renderer, a small graphics/compute
+context layer, and a replaceable simulation backend:
+
+```text
+main
+ └─ App
+     ├─ Window ─────────────── GLFW, OpenGL context, input, frame capture
+     ├─ Renderer ──────────── terrain, particles, cloud, ImGui controls
+     │   └─ GpuContext/GL buffers
+     └─ Simulation ────────── shared parameters and scene
+         └─ SimulationBackend (interface)
+             ├─ CpuBackend ── Eigen + C++ (always available)
+             └─ SimDevice ─── CUDA implementation (optional build)
+```
+
+The CPU and CUDA programs are **separate executables**. Each links exactly one
+implementation of `createSimulationBackend`. The rest of the app talks only to
+the `Simulation` facade and the `SimulationView` data contract.
+
+---
+
+## 2. Folder structure
+
+### 2.1 Target layout
+
+Each backend owns one folder. The shared interface and shared data types sit
+at the top of `sim/` and know nothing about any backend.
+
+```text
+src/
+├─ main.cpp
+├─ app/
+│   ├─ App.h
+│   └─ App.cpp
+├─ render/
+│   ├─ Window.h / Window.cpp
+│   ├─ RenderParams.h
+│   └─ Renderer.h / Renderer.cpp
+├─ gpu_context/
+│   ├─ GpuContext.h / GpuContext.cpp
+│   └─ CudaGLBuffer.h / CudaGLBuffer.cpp
+└─ sim/
+    ├─ SimulationBackend.h        interface + factory declaration
+    ├─ Types.h                    SimulationView, FloatArrayView, MemorySpace
+    ├─ Params.h                   shared parameters, constants, CFL estimate
+    ├─ Scene.h                    shared scene dimensions and geometry parameters
+    ├─ HostDevice.h               host/device annotation macros
+    ├─ Simulation.h / Simulation.cpp   facade: owns Params + Scene + backend
+    └─ backends/
+        ├─ eigen/                 CPU backend, Eigen + C++, no CUDA
+        │   ├─ CpuBackend.cpp
+        │   └─ CpuBackendFactory.cpp
+        └─ cuda/                  CUDA backend, no Eigen
+            ├─ SimDevice.h        CUDA-free PIMPL class implementing the interface
+            ├─ SimDevice.cu       device memory, stage dispatch, device views
+            ├─ CudaBackendFactory.cpp
+            └─ kernels/
+                ├─ InjectorKernels.*
+                ├─ SPHKernels.*
+                ├─ CompactKernels.*
+                ├─ SprayKernels.*
+                ├─ GridKernels.*
+                ├─ SceneSDF.cuh
+                └─ CudaCommon.cuh
+```
+
+This is a layout proposal, not the only valid one. The requirement behind it is
+what matters: **one folder per backend, and nothing outside a backend folder
+depends on what is inside it.** The class names `CpuBackend` and `SimDevice` can
+stay as they are; the executable is still called `waterfall_cpu`.
+
+### 2.2 Dependency rules
+
+```mermaid
+flowchart TD
+    main --> App
+    App --> Window
+    App --> Renderer
+    App --> Simulation
+    App --> GpuContext
+    Renderer --> Types["sim/Types.h"]
+    Simulation --> Iface["sim/SimulationBackend.h"]
+    Iface --> Types
+    Iface --> Params["sim/Params.h, Scene.h"]
+    Eigen["sim/backends/eigen"] -.implements.-> Iface
+    Cuda["sim/backends/cuda"] -.implements.-> Iface
+    Factory["linked factory (one per executable)"] --> Eigen
+    Factory --> Cuda
+```
+
+| Folder | May include | Must not include |
+| --- | --- | --- |
+| `app/`, `render/` | `sim/Simulation.h`, `sim/Types.h`, `sim/Params.h`, `sim/Scene.h`, `gpu_context/` | `sim/backends/**`, CUDA headers, Eigen |
+| `sim/` (top level) | Standard library only, plus `HostDevice.h` annotations | `sim/backends/**`, CUDA runtime headers, Eigen, OpenGL |
+| `sim/backends/eigen/` | `sim/` top level, Eigen | CUDA, OpenGL, `render/`, `app/`, `sim/backends/cuda/` |
+| `sim/backends/cuda/` | `sim/` top level, CUDA | Eigen, OpenGL, `render/`, `app/`, `sim/backends/eigen/` |
+| `gpu_context/` | CUDA and OpenGL, CUDA only under `WATERFALL_HAS_CUDA` | `sim/backends/**` |
+
+Inside the CUDA folder, only `.cu` files and `kernels/` include CUDA headers.
+`SimDevice.h` stays CUDA-free so the factory file and anything including it
+compile without `nvcc`.
+
+### 2.3 Current-to-target mapping
+
+| Current path | Target path |
+| --- | --- |
+| `src/sim/CpuBackend.cpp` | `src/sim/backends/eigen/CpuBackend.cpp` |
+| `src/sim/CpuBackendFactory.cpp` | `src/sim/backends/eigen/CpuBackendFactory.cpp` |
+| `src/sim/SimDevice.h` | `src/sim/backends/cuda/SimDevice.h` |
+| `src/sim/SimDevice.cu` | `src/sim/backends/cuda/SimDevice.cu` |
+| `src/sim/CudaBackendFactory.cpp` | `src/sim/backends/cuda/CudaBackendFactory.cpp` |
+| `src/sim/cuda/*` | `src/sim/backends/cuda/kernels/*` |
+| `src/sim/SimulationBackend.h`, `Types.h`, `Params.h`, `Scene.h`, `HostDevice.h`, `Simulation.*` | unchanged |
+
+When the move happens, `CMakeLists.txt` needs one library per backend folder.
+Only the executables link a factory.
+
+---
+
+## 3. The backend interface
+
+The interface is defined in `sim/SimulationBackend.h`. It is the only way the
+rest of the application reaches a simulation.
+
+### 3.1 Operations
+
+| Operation | Contract |
+| --- | --- |
+| `available()` | Reports whether the backend can run. Safe to call at any time. CPU: grid configuration is valid. CUDA: runtime, device and stream setup succeeded. The frontend shows a backend-unavailable error instead of running with empty data. |
+| `reset(...)` | Rebuilds all backend state from the given parameters and scene: particle arrays, grid storage, solid masks and (CPU) the sparse matrix. **Invalidates every outstanding view.** |
+| `step(...)` | Advances the simulation by one capped timestep following the [step order](#simulation-step-order). **Invalidates every outstanding view.** |
+| `view()` | Returns a `SimulationView` of the current state. Never allocates a copy for the caller. Valid until the next `reset` or `step`. |
+
+`Simulation` owns the shared `Params` and `Scene` and forwards these calls. It
+adds no simulation logic.
+
+### 3.2 Factory
+
+```text
+std::unique_ptr<SimulationBackend> createSimulationBackend(...);
+```
+
+The factory is declared next to the interface and **defined once per
+executable**: `CpuBackendFactory.cpp` is linked into `waterfall_cpu`, and
+`CudaBackendFactory.cpp` into `waterfall_cuda`. There is no runtime backend
+switch and no `#ifdef` in `app/` or `render/`.
+
+### 3.3 Data types
+
+| Type | Role |
+| --- | --- |
+| `Params` | Plain data: physical constants, SPH kernel coefficients, timestep, capacities, CFL estimate. Usable from host and device code. |
+| `Scene` | Plain data: scene dimensions and analytic geometry parameters. |
+| `SimulationView` | Borrowed, read-only description of what the renderer needs: positions, cloud density, counts, grid dimensions. |
+| `FloatArrayView` | One contiguous float array: pointer, **length in floats**, and `MemorySpace`. |
+| `MemorySpace` | `Host` or `ComputeDevice`. |
+
+> The signatures above are described in terms of their contract. Treat
+> `sim/SimulationBackend.h` and `sim/Types.h` as authoritative for exact
+> parameter lists, and update this section whenever they change.
+
+### 3.4 What an implementation must guarantee
+
+1. `view()` reflects the last completed `step` or `reset`. If work is
+   asynchronous (CUDA), the backend is responsible for ordering so that the
+   consumer never reads a half-updated array.
+2. Particle positions and velocities are packed `xyz`, three floats per
+   particle.
+3. Counts are in particles. Array sizes are in floats.
+4. No view field refers to memory the backend might free or reallocate before
+   the next `step` or `reset`.
+5. No backend issues OpenGL calls.
+
+---
+
+## 4. Data boundaries
+
+What may cross each boundary, and what must stay behind it:
+
+| Boundary | Crosses | Stays behind |
+| --- | --- | --- |
+| `App` → `Simulation` | `Params`, `Scene`, reset/step/view commands, playback state | Any backend type or choice |
+| `Simulation` → backend | `Params`, `Scene`, commands | Window, renderer and GL state |
+| Backend → renderer | `SimulationView` (borrowed): positions, cloud density, counts, grid dimensions, `MemorySpace` | `cudaStream_t`, device allocations as CUDA types, Eigen types, SPH intermediates, ping-pong buffers, neighbor structures, solver state |
+| Renderer → OpenGL | Uploaded copies in GL buffers | Pointers into backend memory |
+| CUDA device memory → GL buffer | Registered CUDA/OpenGL interop copy, or staged host copy if interop is unavailable | The distinction is hidden inside `CudaGLBuffer` |
+
+Rules that follow from this:
+
+- **Backend-private data never appears in `Types.h`.** If the renderer needs
+  something new, add it to `SimulationView` with its memory space and lifetime
+  stated.
+- **Shared plain data stays plain.** `Params`, `Scene` and the small vector type
+  must remain usable from host and device code, so they contain no Eigen types
+  and no CUDA runtime types.
+- **Eigen `Vector3f` is an internal calculation type**, never an ABI, never a
+  serialized layout, never a view field.
+- **The renderer never learns which backend it is talking to.** It branches on
+  `MemorySpace`, not on backend identity.
+
+---
+
+## 5. Lifetime
+
+### 5.1 View lifetime
+
+A `SimulationView` and every `FloatArrayView` inside it is **borrowed**.
+
+| Event | Effect on a view |
+| --- | --- |
+| `view()` returns | Valid |
+| Consumer finishes the frame's reads | Still valid until the next event below |
+| `step()` called | **Invalid** |
+| `reset()` called | **Invalid** |
+| Backend destroyed | **Invalid** |
+
+Consequences:
+
+- Never store a view in a member, a cache or a deferred task.
+- Never read a view after calling `step` or `reset`, even if the pointer
+  appears to still work. Reallocation, ping-pong swaps and compaction can all
+  change what it points to.
+- Re-fetch with `view()` after every step. The renderer consumes its view
+  synchronously within the frame.
+
+### 5.2 Object ownership and construction order
+
+```text
+App
+ ├─ Window         (first: owns the GL context)
+ ├─ GpuContext     (after Window: CUDA/GL device matching needs a current context)
+ ├─ Simulation     (after GpuContext: owns the backend)
+ └─ Renderer       (created only if window initialization succeeded)
+```
+
+- `Window` is declared before `GpuContext` and `Simulation`, so the OpenGL
+  context is current before CUDA/OpenGL interop setup is requested.
+- `Simulation` owns its backend exclusively. Nothing else holds a backend
+  pointer.
+- The renderer owns all OpenGL objects, including buffers registered for
+  CUDA/OpenGL interop. Registered resources must be released while the GL
+  context is still valid.
+
+### 5.3 Backend state lifetime
+
+- CPU state lives in standard vectors and Eigen objects owned by `CpuBackend`.
+- CUDA state lives in device allocations owned by `SimDevice`, including the
+  particle and grid arrays and the ping-pong buffers.
+- Both are rebuilt by `reset`. Anything derived from grid topology (grid
+  storage, solid masks, the CPU sparse matrix) is only valid for the topology it
+  was built with.
+
+---
+
+## 6. Memory safety
+
+| Hazard | Rule |
+| --- | --- |
+| **Wrong memory space** | Check `MemorySpace` before dereferencing. A `ComputeDevice` pointer is never host memory. Host code must not read it directly. |
+| **Dangling view** | See [view lifetime](#51-view-lifetime). A view does not survive `step`, `reset` or backend destruction. |
+| **Unit confusion** | `FloatArrayView` length is in **floats**. Particle `count` is in **particles**. Use the length for byte transfers (`length * sizeof(float)`), and the count for draw calls. Three floats per particle for positions and velocities. |
+| **Out-of-range reads** | Read no more than the length the view reports. Do not infer size from capacity (`maxParticles`). |
+| **Concurrent mutation** | A view must not be read while the backend is stepping. The renderer reads between steps, never during one. |
+| **Interop failure mistaken for success** | If CUDA/OpenGL interop registration fails, `CudaGLBuffer` stages through host memory. CUDA errors must be checked and not treated as a successful direct copy. |
+| **Stale topology** | If grid dimensions or cell size ever become editable, changing them must go through `reset`, which rebuilds grid storage, solid masks and the sparse matrix. |
+| **Invalid parameter combinations** | Grid dimensions, cell size, capacities and SPH spacing have validity and memory implications. Not every combination has been validated. |
+
+Every new consumer of a view (renderer feature, diagnostic) must:
+
+1. check `MemorySpace`,
+2. use lengths and counts in the right units,
+3. finish before the next `step` or `reset`, and
+4. keep no pointer afterward.
+
+---
+
+## 7. Runtime data flow
+
+### Startup
+
+1. `main` constructs `App`.
+2. `App` creates the GLFW window and makes its OpenGL context current.
+3. If the context is valid, `GpuContext` attempts CUDA/OpenGL device matching
+   (CUDA executable only; the CPU build compiles the no-CUDA context path).
+4. `Simulation` constructs the backend from the linked factory and calls
+   `reset` with default parameters.
+5. `Renderer` creates shaders, terrain geometry, VAOs and initial GL buffers.
+
+### Per frame
+
+```mermaid
+sequenceDiagram
+    participant W as Window
+    participant A as App
+    participant R as Renderer
+    participant S as Simulation
+    participant B as SimulationBackend
+
+    W->>W: beginFrame (input, size, ImGui frame, capture)
+    A->>R: drawGui
+    loop 0..N substeps (pause / step / substep controls)
+        A->>S: step
+        S->>B: step (invalidates views)
+    end
+    A->>S: view
+    S->>B: view (borrowed)
+    A->>R: draw (upload, then terrain, cloud, water, spray)
+    W->>W: endFrame (swap, optional capture)
+```
+
+1. `Window::beginFrame` polls input, updates framebuffer dimensions, starts the
+   OpenGL/ImGui frame and handles capture bookkeeping.
+2. `Renderer::drawGui` exposes simulation and rendering controls.
+3. `App` calls `Simulation::step` zero or more times based on pause, step and
+   substep controls.
+4. `SimulationBackend::step` updates backend state.
+5. `Simulation::view` returns non-owning host or device arrays.
+6. `Renderer::draw` uploads positions and density to GL buffers, then draws
+   terrain, cloud, water and spray.
+7. `Window::endFrame` swaps buffers and writes a requested capture frame.
+
+**Upload paths**
+
+| Backend | Path |
+| --- | --- |
+| CPU | Host arrays uploaded with `glBufferSubData` |
+| CUDA, interop available | Device arrays copied into registered CUDA/OpenGL buffers |
+| CUDA, interop unavailable | Device data staged through host memory (slower) |
+
+### Simulation step order
+
+Both backends follow the same conceptual coupling order:
+
+1. Calculate a capped timestep from the configured timestep and CFL estimate.
+2. Add water particles at the inlet and maintain inlet velocity.
+3. Compute SPH densities and pressure, classify particles, and flag newly
+   isolated particles for spray.
+4. Compute SPH forces and integrate water with scene and box collisions.
+5. Remove excess basin particles if the configured water capacity is exceeded.
+6. Spawn, advance, collide and expire spray particles.
+7. Deposit spray into the cloud, advance cloud density and air velocity, and
+   enforce and project boundaries.
+
+CUDA keeps intermediate and persistent state in device arrays, generally using
+ping-pong buffers for water, spray and grid data. The CPU backend uses standard
+vectors with Eigen intermediates.
+
+---
+
+## 8. Component reference
+
+### Application
+
+- `src/main.cpp` creates `App` and returns the result of its main loop.
+- `src/app/App.h` declares ownership and lifetime ordering.
+- `src/app/App.cpp` initializes the graphics context, constructs the simulation
+  and renderer, runs frame updates and connects playback controls to steps.
+
+### Window and rendering
+
+- `src/render/Window.*` owns GLFW state, input, frame lifecycle and optional
+  PPM frame capture.
+- `src/render/RenderParams.h` stores camera, visibility, capture and playback
+  settings shared by `App`, `Window` and `Renderer`.
+- `src/render/Renderer.*` creates the terrain, compiles OpenGL shaders, draws
+  particles and cloud voxels as points and presents the ImGui controls.
+
+Terrain geometry is generated from the same basic cliff profile used by the
+simulation's scene-distance calculations.
+
+### Graphics/compute boundary
+
+- `src/gpu_context/GpuContext.*` is a CUDA-type-free interface. Its `.cpp` holds
+  CUDA initialization guarded by `WATERFALL_HAS_CUDA`.
+- `src/gpu_context/CudaGLBuffer.*` allocates OpenGL buffers and supports host
+  uploads or CUDA/OpenGL interop.
+
+> **Naming note:** `CudaGLBuffer` reflects its original purpose. It is also the
+> ordinary host-to-OpenGL upload path used by the CPU executable.
+
+### Simulation core (`src/sim/`)
+
+- `SimulationBackend.h`, `Types.h`: the interface and data contract
+  ([section 3](#3-the-backend-interface)).
+- `Params.h`: shared parameters, physical constants, kernel coefficients and
+  the CFL timestep estimate.
+- `Scene.h`: shared scene dimensions and analytic geometry parameters.
+- `HostDevice.h`: host/device annotation macros used by shared parameter and
+  scene helpers.
+- `Simulation.*`: facade that owns `Params`, `Scene` and the backend.
+
+### CPU backend (`src/sim/backends/eigen/`)
+
+- `CpuBackend.cpp` implements the backend in ordinary C++, using Eigen for
+  vector operations and the sparse cloud pressure solve.
+- `CpuBackendFactory.cpp` supplies the factory linked into `waterfall_cpu`.
+
+Positions and velocities are stored as packed `xyz` float arrays so the
+renderer can upload them directly.
+
+**SPH neighbor search.** An ephemeral spatial hash is rebuilt from current
+water positions every step. For typical scenes this turns density and force
+neighbor work from all-pairs into local cell lookups.
+
+**CPU stage order.** Injection, inlet hold, density/pressure classification,
+acceleration, integration/collision, basin-capacity draining, spray
+integration/expiration, then cloud update.
+
+**Cloud.** Cell-centered velocity with an Eigen sparse conjugate-gradient
+solve. This is a separate implementation, not an emulation of the CUDA kernels.
+
+### CUDA backend (`src/sim/backends/cuda/`)
+
+- `SimDevice.h` is a CUDA-free PIMPL class implementing the interface.
+- `SimDevice.cu` owns CUDA device memory, dispatches stages, performs scalar
+  synchronization for the adaptive timestep and exposes device-resident views.
+- `CudaBackendFactory.cpp` supplies the factory linked into `waterfall_cuda`.
+
+| Kernel file (`kernels/`) | Responsibility |
+| --- | --- |
+| `InjectorKernels` | Creates prefill particles and adds inlet planes |
+| `SPHKernels` | Density, pressure, acceleration, integration, maximum speed |
+| `CompactKernels` | Removes basin particles and expires spray without leaving holes in the active arrays |
+| `SprayKernels` | Creates and integrates droplets |
+| `GridKernels` | Splats droplets into the cloud; advances velocity and density; enforces boundaries; projects velocity |
+| `SceneSDF.cuh` | Device-side signed-distance and collision code |
+| `CudaCommon.cuh` | Grid state, interpolation, indexing and utilities for grid kernels |
+
+Particle and grid arrays stay on the device. Counts and maximum particle speed
+are copied to the host where required. The renderer normally copies particle
+positions and cloud density directly into registered OpenGL buffers.
+
+### Build support and assets
+
+| Path | Purpose |
+| --- | --- |
+| `CMakeLists.txt` | Common CPU/CUDA application libraries plus backend-specific libraries and executables |
+| `cmake/glfw.cmake` | Fetches GLFW 3.4 |
+| `ThirdParty/glad/` | Generated OpenGL loader |
+| `build-container.sh` | Invokes CMake inside the CUDA 12.9 development container on Linux |
+| `run-waterfall.sh` | Sets up the local CUDA runtime library path where needed and runs a binary |
+| `docs/paper.pdf` | Source reference |
+
+---
+
+## 9. Backend builds and runtime behavior
+
+### Targets at a glance
+
+| Target | Built when | Needs CUDA | Needs NVIDIA GPU |
+| --- | --- | --- | --- |
+| `waterfall_cpu` | Always | No | No |
+| `waterfall_cuda` | CUDA toolkit and `nvcc` found | Yes | Yes |
+
+### CPU executable
+
+`waterfall_cpu` does not link the CUDA runtime and does not require `nvcc` or
+an NVIDIA GPU. It still needs the normal windowing/OpenGL dependencies.
+
+Eigen 3.4 is fetched during CMake configuration. Default particle and grid
+sizes are retained, so CPU performance is expected to be well below CUDA. For
+CPU experiments, reduce grid dimensions and particle capacity.
+
+### CUDA executable
+
+If CMake finds both the CUDA toolkit and `nvcc`, it also configures
+`waterfall_cuda` and the CUDA kernel library. The default
+architectures are `sm_60` and `sm_61`. A toolkit that cannot generate them is
+rejected instead of silently producing a binary that cannot run on the intended
+Pascal GPU.
+
+The CPU and CUDA common libraries are compiled separately because the
+low-level context and buffer code has different CUDA compile definitions in each
+executable. The renderer and simulation-facing headers remain CUDA-type free.
+
+### Container build
+
+On Linux, top-level CMake defaults `WATERFALL_BUILD_IN_CONTAINER` to `ON`. Its
+`waterfall` target invokes `build-container.sh`, which configures the inner
+build with container delegation disabled and builds both executables when CUDA
+is available. The inner output directory is `build-container/`. To configure
+real targets directly in a native build directory, pass
+`-DWATERFALL_BUILD_IN_CONTAINER=OFF`.
+
+---
+
+## 10. Design rationale
+
+**Separate backend folders and libraries.** The CPU and CUDA implementations
+have different storage, synchronization and parallel execution models. Separate
+folders and libraries make backend selection explicit, avoid runtime mode
+checks throughout the simulation, allow a genuinely CUDA-free executable, and
+permit building both binaries from one configure when a CUDA toolkit exists.
+They also make the include rules in [section 2.2](#22-dependency-rules)
+checkable by folder.
+
+**Data-oriented renderer contract.** A small borrowed view keeps the renderer
+independent of solver internals and CUDA. It supports CPU-owned and
+compute-device memory without exposing `cudaStream_t`, raw CUDA allocations or
+CUDA headers.
+
+**Why CPU and CUDA are not one implementation.** The CUDA workload is organized
+as kernels over device-resident arrays and uses parallel scans, atomics and
+custom kernels. A CPU implementation needs different data structures and
+scheduling: spatial hashing for local SPH neighbors and a sparse linear algebra
+solver for pressure. Forcing both through one low-level implementation would
+either make the CPU path unnatural or compromise the CUDA path.
+
+---
+
+## 11. Known differences and risks
+
+### Numerical differences between backends
+
+- **Cloud velocity layout.** CUDA uses a staggered MAC grid; CPU is
+  cell-centered. Interpolation, divergence, pressure and boundary behavior
+  differ.
+- **Pressure solver.** CUDA uses its own conjugate-gradient implementation with
+  warm-start state; CPU uses Eigen's sparse CG. Iteration limits and tolerances
+  are not guaranteed to match.
+- **Floating-point reduction order** differs between CPU and GPU. Small errors
+  can amplify in an unstable free-surface simulation.
+
+Treat the CPU result as a runnable reference and development backend, not a
+frame-for-frame oracle for CUDA.
+
+### CPU performance and memory
+
+- The CPU backend is **single-threaded**. Eigen speeds up vector math and
+  sparse solves but does not parallelize the whole simulation.
+- The default cloud has **512,000 cells**. Sparse matrix construction, CG
+  solves, trilinear sampling and per-frame CPU-to-OpenGL uploads can be
+  expensive.
+- The SPH spatial hash is **rebuilt every step**. This avoids quadratic
+  all-pairs work but still allocates buckets and revisits local candidates.
+- Large default particle counts can make CPU stepping unsuitable for
+  interactive frame rates. Lower `maxParticles` and grid dimensions for
+  CPU-only runs.
+
+### Configuration and solver limits
+
+- The CUDA architecture list is intentionally tied to the default Pascal
+  target. Other GPUs need a deliberate architecture override and a compatible
+  toolkit.
+- CUDA/OpenGL interop requires a compatible GL/CUDA device selection. Host
+  staging is the fallback but can be much slower.
+- See [section 6](#6-memory-safety) for parameter validity and stale-topology
+  hazards.
+
+---
+
+## 12. Extension guidelines
+
+1. Add shared physical controls to `Params` and document which backend stages
+   consume them.
+2. Keep renderer-facing state in `SimulationView`. Add only data the renderer
+   actually needs, with its memory space and lifetime stated.
+3. Keep CUDA runtime types and launches inside `sim/backends/cuda/`.
+4. Keep Eigen and CPU container data structures inside `sim/backends/eigen/`.
+5. Never include a file from `sim/backends/**` outside that backend's folder
+   (the factory file inside each folder is the only entry point).
+6. When changing simulation order or equations, update both backends where
+   practical and record intentional differences in
+   [section 11](#11-known-differences-and-risks).
+7. A new backend gets its own folder under `sim/backends/`, implements
+   `SimulationBackend`, supplies one factory definition and is linked into its
+   own executable.
+
+---
+
+## 13. Glossary
+
+| Term | Meaning |
+| --- | --- |
+| SPH | Smoothed particle hydrodynamics, used for the water particles |
+| CFL | Courant–Friedrichs–Lewy condition, used here to cap the timestep |
+| MAC grid | Marker-and-cell staggered grid; velocity components live on cell faces (CUDA cloud) |
+| PIMPL | Pointer-to-implementation idiom that keeps `SimDevice.h` free of CUDA types |
+| Interop | Sharing OpenGL buffers with CUDA so device data reaches the renderer without a host copy |
+| Ping-pong buffers | Paired read/write arrays swapped each stage or step |
+| Basin | The pool at the base of the waterfall, subject to a configured water capacity |
+| Inlet | The plane at the top of the cliff where new water particles are added |
+| View | A borrowed, non-owning description of backend data (`SimulationView`) |

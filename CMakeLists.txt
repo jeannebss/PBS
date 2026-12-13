@@ -60,14 +60,3 @@ endif()
 # Full waterfall simulation.
 add_executable(waterfall src/main.cpp)
 target_link_libraries(waterfall PRIVATE waterfall_core)
-
-# Stand-alone test bed for the cloud solver (src/grid/) with a fake spray
-# emitter, so the grid can be developed before SPH and spray exist.
-add_executable(cloud_demo demos/cloud_demo.cpp)
-target_link_libraries(cloud_demo PRIVATE waterfall_core)
-
-foreach(target waterfall_core waterfall cloud_demo)
-    target_compile_options(${target} PRIVATE
-        $<$<CXX_COMPILER_ID:GNU,Clang,AppleClang>:-Wall>
-        $<$<CXX_COMPILER_ID:MSVC>:/W3>)
-endforeach()
