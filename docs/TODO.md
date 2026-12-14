@@ -4,8 +4,8 @@
 Equation and figure numbers refer to `docs/paper.pdf`.
 
 ## Everyone, first
-- [ ] Agree on the interfaces: isolated particles in `WaterParticles`, terrain distance/normal query in `Scene.h`, `MACGrid::splatSpray` and `MACGrid::sampleVelocity`
-- [ ] Oskar and Adrien: decide how spray velocity blends into the grid velocity (Eq. 20)
+- [x] Agree on the interfaces: isolated particles in `WaterParticles`, terrain distance/normal query in `Scene.h`, `MACGrid::splatSpray` and `MACGrid::sampleVelocity`
+- [x] Oskar and Adrien: decide how spray velocity blends into the grid velocity (Eq. 20)
 
 ## Jeanne: water (SPH)
 **By 24.11 (2D)**
@@ -13,13 +13,13 @@ Equation and figure numbers refer to `docs/paper.pdf`.
 - [x] SPH solver: density, pressure, viscosity, gravity
 - [x] Injection at the lip (column emitter + inlet zone with imposed velocity + prefill), removal at the basin (particle cap, lowest basin particles removed)
 - [x] Classify particles as main / surface / isolated (Eqs. 1–3)
-- [ ] Collisions with basin, wall and rock (box first, then shared terrain) — box done; terrain response done in `SPH::handleBoundaries` using `Scene::insideSolid` (stub until Adrien's terrain)
+- [x] Collisions with basin, wall and rock (box first, then shared terrain) — `SPH::handleBoundaries` with `Scene::insideSolid`; segment test removed from `SPH::integrate` (it pinned wall particles and made them explode)
 - [x] Prefill follows the terrain surface (`Scene::surfaceY`, skeleton until Adrien's terrain)
 
 **By 15.12**
-- [ ] Spatial hash neighbour search (O(n²) loops get slow above ~300 particles)
-- [ ] OpenMP on the density / acceleration loops
-- [ ] 3D
+- [x] Spatial hash neighbour search (O(n²) loops get slow above ~300 particles) — uniform grid of cells of size h
+- [x] OpenMP on the density / acceleration loops
+- [x] 3D
 - [x] Air resistance on water (Eqs. 15–16)
 - [ ] Tune water parameters
 
@@ -41,14 +41,14 @@ Equation and figure numbers refer to `docs/paper.pdf`.
 
 ## Adrien: spray, coupling, framework
 **By 24.11 (2D)**
-- [ ] Main loop and Polyscope GUI (play, pause, step, parameter panel)
-- [ ] Shared terrain: basin, wall, rock (slope, height, width)
-- [ ] Spray: emission from isolated particles, drag and buoyancy (Eqs. 17–19), lifetime
-- [ ] One-way coupling: spray → grid through `splatSpray`
-- [ ] Display water, spray (with trails) and cloud density
+- [x] Main loop and Polyscope GUI (play, pause, step, parameter panel)
+- [x] Shared terrain: basin, wall, rock (slope, height, width) — still drawn flat in 3D
+- [x] Spray: emission from isolated particles, drag and buoyancy (Eqs. 17–19), lifetime — spray only past the cliff edge, capped at `maxSpray` (paper caps it at 262,144, sec. 6); water is not affected by spray (sec. 5)
+- [x] One-way coupling: spray → grid through `splatSpray`
+- [x] Display water, spray (with trails) and cloud density — no trails yet
 
 **By 15.12**
-- [ ] Two-way coupling: spray reads the air velocity through `sampleVelocity`
+- [x] Two-way coupling: spray reads the air velocity through `sampleVelocity`
 - [ ] Rock height and slope comparison (Fig. 4)
 - [ ] Rendering and export for the presentation
 

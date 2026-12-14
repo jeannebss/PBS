@@ -13,6 +13,7 @@ out/
 .vscode/
 .idea/
 .vs/
+.gradle/
 *.swp
 .DS_Store
 
