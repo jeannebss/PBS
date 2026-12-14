@@ -9,9 +9,12 @@
 #include <backends/imgui_impl_glfw.h>
 #include <backends/imgui_impl_opengl3.h>
 
+#include <csignal>
 #include <cstdio>
 #include <cstdlib>
+#include <ctime>
 #include <string>
+#include <vector>
 
 namespace {
 
@@ -26,6 +29,52 @@ void scrollCallback(GLFWwindow* window, double, double yOffset) {
         static_cast<Renderer*>(glfwGetWindowUserPointer(window));
     if (renderer)
         renderer->zoom(static_cast<float>(yOffset));
+}
+
+// Starts ffmpeg reading raw RGBA frames from a pipe and writing a 30 fps
+// H.264 video named after the current time into the working directory.
+FILE* openVideo(int width, int height) {
+    const std::time_t now = std::time(nullptr);
+    std::tm local{};
+#ifdef _WIN32
+    localtime_s(&local, &now);
+#else
+    localtime_r(&now, &local);
+    std::signal(SIGPIPE, SIG_IGN); // a failed ffmpeg must not end the app
+#endif
+    char name[64];
+    std::strftime(name, sizeof(name), "waterfall_%Y%m%d_%H%M%S.mp4", &local);
+    char command[512];
+    std::snprintf(command, sizeof(command),
+                  "ffmpeg -loglevel error -y -f rawvideo -pix_fmt rgba "
+                  "-s %dx%d -r 30 -i - "
+                  "-vf \"vflip,crop=trunc(iw/2)*2:trunc(ih/2)*2\" "
+                  "-c:v libx264 -preset veryfast -crf 18 -pix_fmt yuv420p "
+                  "\"%s\"",
+                  width, height, name);
+#ifdef _WIN32
+    FILE* pipe = _popen(command, "wb");
+#else
+    FILE* pipe = popen(command, "w");
+#endif
+    if (pipe)
+        std::printf("Recording %s\n", name);
+    else
+        std::fprintf(stderr, "Could not start ffmpeg for recording\n");
+    return pipe;
+}
+
+// Waits for ffmpeg to finish the file.
+void closeVideo(FILE*& pipe) {
+    if (!pipe)
+        return;
+#ifdef _WIN32
+    _pclose(pipe);
+#else
+    pclose(pipe);
+#endif
+    pipe = nullptr;
+    std::printf("Recording saved\n");
 }
 
 } // namespace
@@ -115,6 +164,12 @@ int App::run() {
         static_cast<float>(simulationParams.cloudExtinction);
     float cloudOpacity = static_cast<float>(simulationParams.cloudOpacity);
     bool waterSurface = true;
+    bool record = false;
+    FILE* video = nullptr; // pipe into ffmpeg while recording
+    int videoWidth = 0;
+    int videoHeight = 0;
+    int videoFrames = 0;
+    std::vector<unsigned char> videoPixels;
 
     while (rendererReady && exitCode == EXIT_SUCCESS &&
            !glfwWindowShouldClose(window)) {
@@ -156,6 +211,9 @@ int App::run() {
         ImGui::SliderFloat("Cloud extinction", &cloudExtinction, 0.0f, 30.0f);
         ImGui::SliderFloat("Cloud opacity", &cloudOpacity, 0.0f, 1.0f);
         ImGui::Checkbox("Water surface", &waterSurface);
+        ImGui::Checkbox("Record video", &record);
+        ImGui::Text("Video: 30 fps, %.2fx real time, %d frames",
+                    30.0f * substeps * dt, videoFrames);
         if (ImGui::Button("Step"))
             stepRequested = true;
         ImGui::SameLine();
@@ -204,11 +262,37 @@ int App::run() {
         }
 
         renderer.draw(*simulationView, framebufferWidth, framebufferHeight);
+
+        // Every drawn frame, without the UI, becomes one video frame. A new
+        // window size ends the recording.
+        if (record && !video) {
+            video = openVideo(framebufferWidth, framebufferHeight);
+            videoWidth = framebufferWidth;
+            videoHeight = framebufferHeight;
+            videoFrames = 0;
+        }
+        if (video && (!record || framebufferWidth != videoWidth ||
+                      framebufferHeight != videoHeight))
+            closeVideo(video);
+        if (video) {
+            videoPixels.resize(static_cast<std::size_t>(videoWidth) *
+                               videoHeight * 4);
+            glReadPixels(0, 0, videoWidth, videoHeight, GL_RGBA,
+                         GL_UNSIGNED_BYTE, videoPixels.data());
+            if (std::fwrite(videoPixels.data(), 1, videoPixels.size(),
+                            video) == videoPixels.size())
+                ++videoFrames;
+            else
+                closeVideo(video);
+        }
+        record = video != nullptr;
+
         ImGui::Render();
         ImGui_ImplOpenGL3_RenderDrawData(ImGui::GetDrawData());
         glfwSwapBuffers(window);
     }
 
+    closeVideo(video);
     std::string cleanupError;
     if (!renderer.shutdown(cleanupError)) {
         std::fprintf(stderr, "Renderer cleanup failed: %s\n",

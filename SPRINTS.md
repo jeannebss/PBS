@@ -484,3 +484,17 @@ surface it shows as white beads and streaks behind the droplets. At the old
 sprite radius (0.7 cm) the spray was barely visible, so it uses 2 cm. The
 spray surface adds about 0.2 ms per frame in the overview and up to 1.35 ms
 in spray close-ups.
+
+#### Sprint 21 — Video recording
+
+**Goal:** Record the simulation to a video file, frame by frame.
+
+- [x] Add a "Record video" checkbox that pipes every drawn frame, without the
+  panel, to `ffmpeg` as a 30 fps H.264 MP4 in the working directory.
+- [ ] Record a video from both executables.
+
+**Acceptance:** Ticking and unticking "Record video" leaves a playable MP4.
+
+Notes: tested offscreen with the same pipe code (60 frames at 641x361 gave a
+640x360, 30 fps H.264 file the right way up); not yet recorded from the
+running application.

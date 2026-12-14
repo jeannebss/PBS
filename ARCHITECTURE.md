@@ -130,7 +130,10 @@ src/
 ```
 
 The current application keeps GLFW and ImGui lifecycle in `App::run()`; a
-separate `Window` abstraction is not implemented. The requirement behind the
+separate `Window` abstraction is not implemented. `App::run()` also records
+video: while "Record video" is ticked, it reads each drawn frame back with
+`glReadPixels`, before the panel is drawn, and pipes it to an `ffmpeg`
+process that writes a 30 fps MP4. The requirement behind the
 layout is **one folder per backend, and nothing outside a backend folder
 depends on what is inside it.** The class names `CpuBackend` and `SimDevice`
 can stay as they are; the executable is still called `waterfall_cpu`.

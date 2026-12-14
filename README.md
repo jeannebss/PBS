@@ -65,6 +65,13 @@ visualization, not volumetric ray marching. Water and spray are drawn as
 continuous, translucent screen-space surfaces reconstructed from the particles;
 the "Water surface" checkbox switches both back to point sprites.
 
+To record a video, tick "Record video" and untick it to stop. Every drawn
+frame, without the panel, becomes one frame of a 30 fps H.264 file named
+`waterfall_<date>_<time>.mp4` in the working directory. This needs `ffmpeg` on
+the `PATH`. The panel shows the playback speed, 30 x substeps x timestep: with
+a timestep of 0.002, 17 substeps per frame play at about real time. Resizing
+the window ends the recording.
+
 On a host with a supported NVIDIA GPU and driver, run the headless scene
 collision, simulation, cloud and device-view checks with:
 
