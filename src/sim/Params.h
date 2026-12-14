@@ -48,7 +48,7 @@ struct Params {
 
     // Cloud density is normalised to [0, 1]: a cell holding n spray droplets
     // is raised to at least min(1, beta * n), so 1 / beta droplets saturate it.
-    double beta = 0.1;
+    double beta = 0.5;
     int nx = 40;
     int ny = 80;
     int nz = 16;

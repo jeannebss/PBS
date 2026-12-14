@@ -15,9 +15,19 @@ void SplashingSpraySolver::step() {
     updateSprayCloud();
 }
 
+// Each droplet spawns one spray particle: an isolated particle past the cliff
+// edge spawns once and is marked until it rejoins the water. When the spray
+// is full, droplets are marked without spawning, as on the CUDA backend.
 void SplashingSpraySolver::generateFromIsolatedWater() {
-    for (size_t i = 0; i < waterParticles.size() && sprayParticles.size() < P.maxSpray; ++i) {
-        if (waterParticles.type[i] == PType::Isolated && waterParticles.x[i].x() > scene.cliffEdgeX()) {
+    for (size_t i = 0; i < waterParticles.size(); ++i) {
+        if (waterParticles.type[i] != PType::Isolated) {
+            waterParticles.sprayed[i] = false;
+            continue;
+        }
+        if (waterParticles.sprayed[i] || waterParticles.x[i].x() <= scene.cliffEdgeX())
+            continue;
+        waterParticles.sprayed[i] = true;
+        if (sprayParticles.size() < P.maxSpray) {
             sprayParticles.x.push_back(waterParticles.x[i]);
             sprayParticles.v.push_back(waterParticles.v[i]);
             sprayParticles.age.push_back(0.0);

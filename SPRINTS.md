@@ -485,6 +485,31 @@ sprite radius (0.7 cm) the spray was barely visible, so it uses 2 cm. The
 spray surface adds about 0.2 ms per frame in the overview and up to 1.35 ms
 in spray close-ups.
 
+#### Sprint 18 — Spray once per droplet
+
+**Goal:** Spawn one spray particle per droplet instead of one per isolated
+water particle and step, on both backends.
+
+- [x] Mark a water particle when it spawns spray and clear the mark when it
+  rejoins the water, on the CPU and CUDA backends.
+- [x] Update the CPU/CUDA spray expiry check, which relied on spray being
+  spawned every step, and check that a droplet spawns only once.
+- [x] Raise `Params::beta` from 0.1 to 0.5 so that the sparser spray still
+  builds a visible cloud; 0.5 looked fine interactively.
+- [ ] Check the spray and cloud look interactively in both executables.
+
+**Acceptance:** Both backends spawn spray once per droplet and the CPU/CUDA
+checks pass.
+
+Notes: a full spray buffer still marks the droplets it cannot take. The
+300-step Eigen baseline keeps its water results, while spray_count drops from
+20000 to 361 and cloud_density_total from 529.4 to 97.6. After 6 s on CUDA the
+spray holds about 900-1200 particles instead of the 20000 cap, with a median
+nearest-neighbour distance of about 5 cm instead of 0, and the cloud's total
+density drops by about 70-80%, with almost no cells above 0.5. Both
+measurements used the old inlet and `Params::beta = 0.1`; Sprint 19 gives the
+baseline with the new inlet and `beta = 0.5`.
+
 #### Sprint 19 — Stronger waterfall flow
 
 **Goal:** Send more water over the cliff and keep the simulation at its

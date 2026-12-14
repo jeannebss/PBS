@@ -30,6 +30,7 @@ struct Particle {
     float ax, ay, az;
     float density, pressure;
     int type;
+    int sprayed;  // see markSprayCandidates
 };
 
 struct SprayParticle {
@@ -436,13 +437,19 @@ __global__ void markLowestBasinParticles(const float* sortedKeys,
         keep[sortedIndices[i]] = 0;
 }
 
-__global__ void markSprayCandidates(const Particle* particles, int count,
+// Each droplet spawns one spray particle: an isolated particle past the cliff
+// edge becomes a candidate once and stays marked until it rejoins the water.
+__global__ void markSprayCandidates(Particle* particles, int count,
                                    unsigned char* flags,
                                    DeviceParams params) {
     const int i = blockIdx.x * blockDim.x + threadIdx.x;
-    if (i < count)
-        flags[i] = particles[i].type == 2 &&
-                   particles[i].x > params.cliffEdgeX;
+    if (i >= count)
+        return;
+    Particle& particle = particles[i];
+    const bool isolated = particle.type == 2;
+    const bool pastEdge = particle.x > params.cliffEdgeX;
+    flags[i] = isolated && pastEdge && !particle.sprayed;
+    particle.sprayed = isolated && (particle.sprayed || pastEdge);
 }
 
 __global__ void appendSprayParticles(const Particle* candidates,
@@ -2125,7 +2132,8 @@ void CudaBackend::step(const Params& params, const Scene& scene) {
         std::swap(impl->particles, impl->compacted);
     }
 
-    if (impl->count > 0 && impl->sprayCount < deviceParams.maxSpray) {
+    // Runs even with the spray full so that droplets are marked as on the CPU.
+    if (impl->count > 0) {
         const int threads = kBlockSize;
         const int blocks = (impl->count + threads - 1) / threads;
         markSprayCandidates<<<blocks, threads>>>(

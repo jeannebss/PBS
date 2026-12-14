@@ -495,12 +495,25 @@ int main() {
         CudaBackend cudaExpiry;
         cpuExpiry.reset(expiringSpray, scene);
         cudaExpiry.reset(expiringSpray, scene);
-        cpuExpiry.step(expiringSpray, scene);
-        cudaExpiry.step(expiringSpray, scene);
+        const auto stepExpiry = [&](const Params& params) {
+            cpuExpiry.step(params, scene);
+            cudaExpiry.step(params, scene);
+        };
+        stepExpiry(expiringSpray);
         const std::size_t initialSprayCount = cudaExpiry.view().sprayCount;
-        expiringSpray.sprayLifetime = 0.0015;
-        cpuExpiry.step(expiringSpray, scene);
-        cudaExpiry.step(expiringSpray, scene);
+        // Every particle is isolated (alphaIso = 10) and each droplet spawns
+        // spray once, so a second step adds none.
+        stepExpiry(expiringSpray);
+        require(cpuExpiry.view().sprayCount == initialSprayCount &&
+                    cudaExpiry.view().sprayCount == initialSprayCount,
+                "isolated water spawned spray more than once");
+        // With alphaIso = 0 every particle rejoins the water. Isolated again,
+        // they spawn a second cohort while the first, four steps old, expires.
+        Params rejoined = expiringSpray;
+        rejoined.alphaIso = 0.0;
+        stepExpiry(rejoined);
+        expiringSpray.sprayLifetime = 0.0035;
+        stepExpiry(expiringSpray);
         const SimulationView cpuExpiryView = cpuExpiry.view();
         const SimulationView cudaExpiryView = cudaExpiry.view();
         validateView(cudaExpiryView);

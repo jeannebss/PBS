@@ -10,6 +10,9 @@ struct WaterParticles {
     std::vector<Vec3> x, v, a;
     std::vector<double> rho, p;
     std::vector<PType> type;
+    // Set once an isolated particle has spawned its spray particle, cleared
+    // when it rejoins the water: every droplet spawns spray once.
+    std::vector<bool> sprayed;
     std::size_t size() const { return x.size(); }
     void addParticle(const Vec3& position, const Vec3& velocity, PType typeValue = PType::Main) {
         x.push_back(position);
@@ -18,6 +21,7 @@ struct WaterParticles {
         rho.push_back(0.0);
         p.push_back(0.0);
         type.push_back(typeValue);
+        sprayed.push_back(false);
     }
     void removeParticles(const std::vector<bool>& keep) {
         std::size_t write = 0;
@@ -30,6 +34,7 @@ struct WaterParticles {
             rho[write] = rho[read];
             p[write] = p[read];
             type[write] = type[read];
+            sprayed[write] = sprayed[read];
             ++write;
         }
         x.resize(write);
@@ -38,6 +43,7 @@ struct WaterParticles {
         rho.resize(write);
         p.resize(write);
         type.resize(write);
+        sprayed.resize(write);
     }
 };
 

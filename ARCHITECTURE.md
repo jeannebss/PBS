@@ -460,14 +460,16 @@ The CPU backend follows the complete coupling order:
    isolated particles for spray.
 4. Compute SPH forces and integrate water with scene and box collisions.
 5. Remove excess basin particles if the configured water capacity is exceeded.
-6. Spawn, advance, collide and expire spray particles.
+6. Spawn spray once per droplet: an isolated particle past the cliff edge
+   spawns one spray particle and is marked until it rejoins the water. Then
+   advance, collide and expire spray particles.
 7. Deposit spray into the cloud, advance cloud density and air velocity, and
    enforce and project boundaries.
 
 The CUDA backend performs the complete inlet, water, spray and cloud step.
 Water and spray particles, SPH cell heads and neighbor links remain in device
-allocations. Spray is generated from isolated water, integrated against the
-previous MAC velocity with drag and buoyancy, collided against the scene,
+allocations. Spray is generated once per droplet, like on the CPU, integrated
+against the previous MAC velocity with drag and buoyancy, collided against the scene,
 expired and compacted. Spray counts and velocity sums are accumulated into
 device cloud cells. The cloud solver applies sources, buoyancy, boundary
 conditions, semi-Lagrangian velocity advection, pressure projection and density
@@ -615,16 +617,18 @@ implementation, not an emulation of the CUDA kernels.
 
 **Cloud model (both backends).** Density is normalised to `[0, 1]`: each step
 raises a cell holding `n` spray droplets to at least `min(1, beta * n)`
-(`beta = 0.1`, so 10 droplets saturate a cell). Every face velocity is then
+(`beta = 0.5`, so 2 droplets saturate a cell). Every face velocity is then
 damped by `exp(-dt * cloudDamping)` before buoyancy adds
 `dt * cloudBuoyancy * density` to vertical faces (`cloudBuoyancy` is the
 acceleration in m/s^2 at density 1). Density fades by `exp(-dt / cloudLifetime)`
 after advection. The grid is open on its sides and top, so cloud can leave.
 Without the cap and the damping (the earlier `beta = 500`, undamped model),
 buoyancy reached roughly twice gravity, the air accelerated to 10-50 m/s and
-the whole upper grid stayed saturated. With the defaults (`cloudBuoyancy = 4`,
-`cloudDamping = 2`, `cloudLifetime = 3`) a 60 s headless CUDA run keeps the
+the whole upper grid stayed saturated. With `cloudBuoyancy = 4`,
+`cloudDamping = 2` and `cloudLifetime = 3`, a 60 s headless CUDA run kept the
 visible plume mostly below about 5 m, with band-mean updrafts under 0.5 m/s.
+That run used `beta = 0.1` and predates spawning spray once per droplet and the
+higher inlet flow.
 
 ### CUDA backend (`src/sim/backends/cuda/`)
 
