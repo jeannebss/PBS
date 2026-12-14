@@ -511,7 +511,7 @@ positions and cloud density directly into registered OpenGL buffers.
 | Target | Built when | Needs CUDA | Needs NVIDIA GPU |
 | --- | --- | --- | --- |
 | `waterfall_cpu` | Always | No | No |
-| `waterfall_cuda` | CUDA toolkit and `nvcc` found | Yes | Yes |
+| `waterfall_cuda` | `WATERFALL_BUILD_CUDA=ON` with a CUDA 12.x toolkit and `nvcc` | Yes | Yes |
 
 ### CPU executable
 
@@ -530,18 +530,23 @@ architectures are `sm_60` and `sm_61`. A toolkit that cannot generate them is
 rejected instead of silently producing a binary that cannot run on the intended
 Pascal GPU.
 
+Sprint 3 provides a stub CUDA backend. `available()` returns false and the
+application shows an unavailable-backend message rather than stepping empty
+data. The stub is replaced in later simulation sprints.
+
 The CPU and CUDA common libraries are compiled separately because the
 low-level context and buffer code has different CUDA compile definitions in each
 executable. The renderer and simulation-facing headers remain CUDA-type free.
 
 ### Container build
 
-On Linux, top-level CMake defaults `WATERFALL_BUILD_IN_CONTAINER` to `ON`. Its
-`waterfall` target invokes `build-container.sh`, which configures the inner
-build with container delegation disabled and builds both executables when CUDA
-is available. The inner output directory is `build-container/`. To configure
-real targets directly in a native build directory, pass
-`-DWATERFALL_BUILD_IN_CONTAINER=OFF`.
+`build-container.sh` defaults to Podman (or accepts `CONTAINER_ENGINE=docker`)
+and is build-only. It uses
+`nvidia/cuda:12.9.1-devel-ubuntu24.04`. It mounts the source read-only and
+uses `build-cuda-container/build` for the isolated container build. The
+resulting `waterfall_cuda` binary runs on the host, where the NVIDIA driver and
+display are available. The container must not be used as the runtime
+environment for OpenGL or CUDA/OpenGL interop.
 
 ---
 

@@ -110,8 +110,13 @@ int main() {
     ImGui_ImplOpenGL3_Init("#version 330");
 
     App app;
+    const bool backendAvailable = app.available();
+    if (!backendAvailable) {
+        std::fprintf(stderr,
+                     "Simulation backend unavailable. Build and select an available backend variant.\n");
+    }
     Params& params = app.params();
-    bool running = true;
+    bool running = backendAvailable;
     bool stepRequested = false;
     int substeps = 1;
     float dt = static_cast<float>(params.dt);
@@ -151,6 +156,9 @@ int main() {
 
         ImGui::SetNextWindowSize(ImVec2(300, 0), ImGuiCond_FirstUseEver);
         ImGui::Begin("Simulation");
+        if (!backendAvailable)
+            ImGui::TextColored(ImVec4(1.0f, 0.35f, 0.35f, 1.0f),
+                               "Backend unavailable");
         ImGui::Checkbox("Running", &running);
         ImGui::SliderInt("Substeps/frame", &substeps, 1, 20);
         ImGui::Separator();
@@ -176,7 +184,7 @@ int main() {
         params.sprayLifetime = sprayLifetime;
         params.cloudBuoyancy = cloudBuoyancy;
 
-        if (running || stepRequested) {
+        if (backendAvailable && (running || stepRequested)) {
             int count = running ? substeps : 1;
             for (int i = 0; i < count; ++i)
                 app.step();

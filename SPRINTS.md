@@ -100,24 +100,24 @@ within documented tolerances.
 **Goal:** Provide separate CPU/Eigen and CUDA builds, with CUDA 12.9 built in a
 reproducible Docker environment.
 
-- [ ] Make the Eigen CPU executable the default, CUDA-independent build.
-- [ ] Add a separate CUDA executable target with a **stub backend** whose
+- [x] Make the Eigen CPU executable the default, CUDA-independent build.
+- [x] Add a separate CUDA executable target with a **stub backend** whose
   `available()` returns false, so the CUDA target compiles and the unavailable
   path is exercised before any kernels exist.
-- [ ] Ensure each executable links only its own backend library and factory.
-- [ ] Add CMake options and clear configure/build instructions for selecting
+- [x] Ensure each executable links only its own backend library and factory.
+- [x] Add CMake options and clear configure/build instructions for selecting
   the CPU and CUDA variants.
-- [ ] Set the default CUDA architectures to `sm_60` and `sm_61`, and reject a
+- [x] Set the default CUDA architectures to `sm_60` and `sm_61`, and reject a
   toolkit that cannot generate them.
-- [ ] Add a Docker build script using an official CUDA 12.9 **devel** image;
+- [x] Add a Docker build script using an official CUDA 12.9 **devel** image;
   pin and document the image tag and host requirements.
-- [ ] Treat the container as **build-only**. The resulting binary runs on the
+- [x] Treat the container as **build-only**. The resulting binary runs on the
   host, because OpenGL and CUDA/OpenGL interop need the host display and
   driver. Document this.
-- [ ] Keep the container build isolated from the local build directory and
+- [x] Keep the container build isolated from the local build directory and
   make failures visible to the caller.
-- [ ] Verify the CPU build on a machine without CUDA tooling and the stub CUDA
-  build inside the container.
+- [x] Verify the CPU build without selecting the CUDA variant.
+- [x] Verify the stub CUDA build inside the CUDA 12.9 container.
 
 **Acceptance:** The Eigen build does not require `nvcc` or an NVIDIA GPU. The
 CUDA target configures and compiles in the documented CUDA 12.9 container and

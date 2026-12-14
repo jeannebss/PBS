@@ -51,14 +51,19 @@ target_link_libraries(imgui PUBLIC glfw glad)
 # to a serial build rather than failing to configure.
 find_package(OpenMP)
 
+option(WATERFALL_BUILD_CUDA "Build the separate CUDA executable and stub backend" OFF)
+set(WATERFALL_CUDA_ARCHITECTURES "60;61" CACHE STRING
+    "CUDA architectures as compute capability values (default: GTX 1070)")
+
 # ---------------------------------------------------------------------------
 # Simulation code: everything in src/ except main.cpp, shared by all programs
 # ---------------------------------------------------------------------------
-file(GLOB_RECURSE WATERFALL_SOURCES CONFIGURE_DEPENDS
-    "${CMAKE_CURRENT_SOURCE_DIR}/src/sim/*.cpp"
-    "${CMAKE_CURRENT_SOURCE_DIR}/src/sim/backends/eigen/*.cpp")
+file(GLOB_RECURSE WATERFALL_COMMON_SOURCES CONFIGURE_DEPENDS
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/sim/*.cpp")
+list(FILTER WATERFALL_COMMON_SOURCES EXCLUDE REGEX
+    "/src/sim/backends/")
 
-add_library(waterfall_core STATIC ${WATERFALL_SOURCES})
+add_library(waterfall_core STATIC ${WATERFALL_COMMON_SOURCES})
 
 target_include_directories(waterfall_core PUBLIC
     "${CMAKE_CURRENT_SOURCE_DIR}/src")
@@ -68,19 +73,78 @@ target_include_directories(waterfall_core PUBLIC
 # every program linking waterfall_core is compiled as C++20 too.
 target_compile_features(waterfall_core PUBLIC cxx_std_20)
 target_compile_definitions(waterfall_core PUBLIC IGL_VIEWER_VIEWER_QUIET)
-target_link_libraries(waterfall_core PUBLIC igl::core)
+file(GLOB_RECURSE WATERFALL_EIGEN_SOURCES CONFIGURE_DEPENDS
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/sim/backends/eigen/*.cpp")
+list(FILTER WATERFALL_EIGEN_SOURCES EXCLUDE REGEX
+    "/CpuBackendFactory\\.cpp$")
+add_library(waterfall_eigen STATIC ${WATERFALL_EIGEN_SOURCES})
+target_include_directories(waterfall_eigen PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src")
+target_compile_features(waterfall_eigen PUBLIC cxx_std_20)
+target_link_libraries(waterfall_eigen PUBLIC waterfall_core igl::core)
 
 if(OpenMP_CXX_FOUND)
-    target_link_libraries(waterfall_core PUBLIC OpenMP::OpenMP_CXX)
+    target_link_libraries(waterfall_eigen PUBLIC OpenMP::OpenMP_CXX)
 endif()
 
 # ---------------------------------------------------------------------------
 # Programs
 # ---------------------------------------------------------------------------
 # Full waterfall simulation.
-add_executable(waterfall src/main.cpp)
-target_link_libraries(waterfall PRIVATE waterfall_core glfw glad imgui)
-target_sources(waterfall PRIVATE src/app/App.cpp)
+add_executable(waterfall_cpu
+    src/main.cpp
+    src/app/App.cpp
+    src/sim/backends/eigen/CpuBackendFactory.cpp)
+target_link_libraries(waterfall_cpu PRIVATE waterfall_eigen glfw glad imgui)
+set_target_properties(waterfall_cpu PROPERTIES OUTPUT_NAME waterfall)
 
-add_executable(waterfall_baseline tools/baseline.cpp)
-target_link_libraries(waterfall_baseline PRIVATE waterfall_core)
+add_executable(waterfall_baseline
+    tools/baseline.cpp
+    src/sim/backends/eigen/CpuBackendFactory.cpp)
+target_link_libraries(waterfall_baseline PRIVATE waterfall_eigen)
+
+if(WATERFALL_BUILD_CUDA)
+    include(CheckLanguage)
+    check_language(CUDA)
+    if(NOT CMAKE_CUDA_COMPILER)
+        message(FATAL_ERROR "WATERFALL_BUILD_CUDA=ON requires a CUDA toolkit with nvcc")
+    endif()
+    enable_language(CUDA)
+    find_package(CUDAToolkit REQUIRED)
+
+    if(CUDAToolkit_VERSION VERSION_GREATER_EQUAL 13.0)
+        message(FATAL_ERROR
+            "CUDA 13 and newer no longer provide the required Pascal sm_60/sm_61 toolchain; use CUDA 12.9 in the container")
+    endif()
+    if(CUDAToolkit_VERSION VERSION_LESS 12.0)
+        message(FATAL_ERROR
+            "A CUDA 12.x toolkit is required to generate sm_60 and sm_61")
+    endif()
+
+    set(CMAKE_CUDA_ARCHITECTURES ${WATERFALL_CUDA_ARCHITECTURES})
+    set(CMAKE_CUDA_SEPARABLE_COMPILATION ON)
+
+    if(NOT "60" IN_LIST CMAKE_CUDA_ARCHITECTURES OR
+       NOT "61" IN_LIST CMAKE_CUDA_ARCHITECTURES)
+        message(FATAL_ERROR
+            "WATERFALL_CUDA_ARCHITECTURES must include 60 and 61")
+    endif()
+
+    add_library(waterfall_cuda_backend STATIC
+        src/sim/backends/cuda/StubCudaBackend.cu)
+    set_target_properties(waterfall_cuda_backend PROPERTIES
+        CUDA_SEPARABLE_COMPILATION ON)
+    target_include_directories(waterfall_cuda_backend PUBLIC
+        "${CMAKE_CURRENT_SOURCE_DIR}/src")
+    target_compile_features(waterfall_cuda_backend PUBLIC cxx_std_20)
+    target_link_libraries(waterfall_cuda_backend PUBLIC
+        waterfall_core CUDA::cudart)
+
+    add_executable(waterfall_cuda
+        src/main.cpp
+        src/app/App.cpp
+        src/sim/backends/cuda/CudaBackendFactory.cpp)
+    set_target_properties(waterfall_cuda PROPERTIES
+        CUDA_SEPARABLE_COMPILATION ON)
+    target_link_libraries(waterfall_cuda PRIVATE
+        waterfall_cuda_backend glfw glad imgui CUDA::cudart)
+endif()
