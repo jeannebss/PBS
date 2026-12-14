@@ -436,6 +436,13 @@ int main() {
                  GL_STATIC_DRAW);
 #endif
 
+#if !WATERFALL_HAS_CUDA
+    GLfloat lineWidthRange[2] = {1.0f, 1.0f};
+    glGetFloatv(GL_ALIASED_LINE_WIDTH_RANGE, lineWidthRange);
+    const GLfloat axisLineWidth =
+        std::clamp(2.0f, lineWidthRange[0], lineWidthRange[1]);
+#endif
+
     int exitCode = renderBuffersReady ? EXIT_SUCCESS : EXIT_FAILURE;
     while (renderBuffersReady && !glfwWindowShouldClose(window)) {
         glfwPollEvents();
@@ -594,7 +601,7 @@ int main() {
         glDisableVertexAttribArray(1);
         glVertexAttrib3f(1, 0.0f, 1.0f, 0.0f);
         glUniform1i(lightingLocation, GL_FALSE);
-        glLineWidth(2.0f);
+        glLineWidth(axisLineWidth);
         glUniform4f(tintLocation, 0.95f, 0.25f, 0.20f, 1.0f);
         glDrawArrays(GL_LINES, 0, 2);
         glUniform4f(tintLocation, 0.25f, 0.90f, 0.30f, 1.0f);

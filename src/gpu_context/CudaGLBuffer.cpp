@@ -9,12 +9,25 @@
 namespace {
 
 bool checkGlError(const char* operation, std::string& error) {
-    const GLenum status = glGetError();
-    if (status == GL_NO_ERROR)
+    std::string errors;
+    for (GLenum status = glGetError(); status != GL_NO_ERROR;
+         status = glGetError()) {
+        if (!errors.empty())
+            errors += ", ";
+        errors += std::to_string(status);
+    }
+    if (errors.empty())
         return true;
-    error = std::string(operation) + " failed with OpenGL error " +
-            std::to_string(status);
+    error = std::string(operation) + " failed with OpenGL error(s) " + errors;
     return false;
+}
+
+void reportPendingGlErrors(const char* operation) {
+    for (GLenum status = glGetError(); status != GL_NO_ERROR;
+         status = glGetError()) {
+        std::fprintf(stderr, "%s: pre-existing OpenGL error %u\n", operation,
+                     static_cast<unsigned int>(status));
+    }
 }
 
 } // namespace
@@ -41,6 +54,7 @@ bool CudaGLBuffer::create(GpuContext& gpuContext,
     }
     context = &gpuContext;
     this->registerWithCuda = registerWithCuda;
+    reportPendingGlErrors("Before OpenGL buffer creation");
     glGenBuffers(1, &buffer);
     if (buffer == 0) {
         error = "OpenGL failed to allocate a buffer object";
@@ -77,6 +91,7 @@ bool CudaGLBuffer::ensureCapacity(std::size_t bytes, std::string& error) {
         }
         deviceUpload = false;
     }
+    reportPendingGlErrors("Before OpenGL buffer resize");
     glBindBuffer(GL_ARRAY_BUFFER, buffer);
     glBufferData(GL_ARRAY_BUFFER, static_cast<GLsizeiptr>(bytes),
                  nullptr, GL_DYNAMIC_DRAW);
@@ -95,34 +110,58 @@ bool CudaGLBuffer::ensureCapacity(std::size_t bytes, std::string& error) {
 bool CudaGLBuffer::upload(const FloatArrayView& view, std::string& error) {
     error.clear();
     if (view.length > std::numeric_limits<std::size_t>::max() / sizeof(float)) {
-        error = "View size overflows the OpenGL buffer byte count";
+        error = "View size overflows the OpenGL buffer byte count (view length: " +
+                std::to_string(view.length) + " floats; buffer capacity: " +
+                std::to_string(capacity) + " bytes)";
         return false;
     }
     const std::size_t bytes = view.length * sizeof(float);
-    if (!ensureCapacity(bytes, error))
+    const auto appendViewDetails = [&] {
+        error += " (view length: " + std::to_string(view.length) +
+                 " floats, " + std::to_string(bytes) +
+                 " bytes; buffer capacity: " + std::to_string(capacity) +
+                 " bytes)";
+    };
+    if (!ensureCapacity(bytes, error)) {
+        appendViewDetails();
         return false;
+    }
 
     if (view.memorySpace == MemorySpace::ComputeDevice) {
         if (!deviceUpload) {
             error = "CUDA/OpenGL interop is unavailable for this buffer";
+            appendViewDetails();
             return false;
         }
-        return context->copyDeviceToBuffer(buffer, view.data, bytes, error);
+        if (!context->copyDeviceToBuffer(buffer, view.data, bytes, error)) {
+            appendViewDetails();
+            return false;
+        }
+        return true;
     }
     if (view.memorySpace != MemorySpace::Host) {
         error = "Unsupported view memory space";
+        appendViewDetails();
         return false;
     }
     if (!view.data && bytes != 0) {
         error = "Host view contains a null source pointer";
+        appendViewDetails();
         return false;
     }
     if (bytes != 0) {
+        reportPendingGlErrors("Before host view upload");
         glBindBuffer(GL_ARRAY_BUFFER, buffer);
+        if (!checkGlError("Bind OpenGL buffer for host upload", error)) {
+            appendViewDetails();
+            return false;
+        }
         glBufferSubData(GL_ARRAY_BUFFER, 0, static_cast<GLsizeiptr>(bytes),
                         view.data);
-        if (!checkGlError("Upload host view to OpenGL buffer", error))
+        if (!checkGlError("Upload host view to OpenGL buffer", error)) {
+            appendViewDetails();
             return false;
+        }
     }
     return true;
 }
@@ -143,6 +182,7 @@ bool CudaGLBuffer::release(std::string& error) {
             deviceUpload = false;
     }
     if (buffer != 0 && success) {
+        reportPendingGlErrors("Before OpenGL buffer deletion");
         glDeleteBuffers(1, &buffer);
         buffer = 0;
         capacity = 0;
