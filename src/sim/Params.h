@@ -48,6 +48,9 @@ struct Params {
     double gridH = 0.1;
     double cloudBuoyancy = 0.002;
     double cloudLifetime = 3.0;
+    // Display only, not used by the backends: multiplies the opacity of the
+    // rendered cloud cells (1 = full density-derived opacity).
+    double cloudOpacity = 0.5;
 
     Vec3 gravity{0.0, -9.81, 0.0};
 };

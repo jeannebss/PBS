@@ -247,8 +247,8 @@ void drawArrays(GLuint vao, const CudaGLBuffer& buffer, GLsizei count,
 void drawCloud(GLuint vao, const CudaGLBuffer& buffer, GLsizei count,
                GLuint program, GLint tintLocation, GLint cloudModeLocation,
                GLint particleShapeLocation, GLint particleDiameterLocation,
-               float cellDiameter) {
-    if (count == 0)
+               float cellDiameter, float opacity) {
+    if (count == 0 || opacity <= 0.0f)
         return;
     glBindVertexArray(vao);
     glBindBuffer(GL_ARRAY_BUFFER, buffer.handle());
@@ -262,7 +262,8 @@ void drawCloud(GLuint vao, const CudaGLBuffer& buffer, GLsizei count,
     glUniform1i(cloudModeLocation, GL_TRUE);
     glUniform1i(particleShapeLocation, GL_FALSE);
     glUniform1f(particleDiameterLocation, cellDiameter);
-    glUniform4f(tintLocation, 0.55f, 0.75f, 1.0f, 1.0f);
+    // The tint alpha scales every cell's density-derived opacity.
+    glUniform4f(tintLocation, 0.55f, 0.75f, 1.0f, opacity);
     glEnable(GL_BLEND);
     glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
     glDepthMask(GL_FALSE);
@@ -498,7 +499,11 @@ void Renderer::draw(const SimulationView& view, int framebufferWidth,
               static_cast<GLsizei>(cloudPositions.size() / 4), program,
               tintLocation, cloudModeLocation, particleShapeLocation,
               particleDiameterLocation,
-              static_cast<float>(view.cloudSpacing) * 1.2f);
+              static_cast<float>(view.cloudSpacing) * 1.2f, cloudOpacity);
+}
+
+void Renderer::setCloudOpacity(float opacity) {
+    cloudOpacity = std::clamp(opacity, 0.0f, 1.0f);
 }
 
 bool Renderer::shutdown(std::string& error) {

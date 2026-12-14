@@ -26,6 +26,8 @@ public:
     bool shutdown(std::string& error);
 
     bool usesDeviceViews() const;
+    // Multiplies the opacity of every drawn cloud cell; clamped to [0, 1].
+    void setCloudOpacity(float opacity);
     void zoom(float offset);
     void updateCameraInput(GLFWwindow* window, int framebufferHeight,
                            bool captureMouse);
@@ -50,6 +52,7 @@ private:
     int lightingLocation = -1;
     int pointScaleLocation = -1;
     float axisLineWidth = 1.0f;
+    float cloudOpacity = 1.0f;
     struct Camera {
         float target[3] = {2.0f, 1.5f, 0.8f};
         float yaw = 0.8f;

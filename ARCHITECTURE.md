@@ -498,7 +498,9 @@ memory space of the views they receive. It uses `Scene::renderMesh()` for the
 sprites with sphere-style diffuse shading. Their world-space diameters are
 projected to pixels using the current camera depth and framebuffer height, with
 a 2-to-20-pixel clamp; water is blue and spray is cyan. Occupied cloud cells
-are packed with density-derived opacity, sorted back-to-front by camera depth
+are packed with density-derived opacity, scaled by `Params::cloudOpacity`
+(display only, adjustable with the "Cloud opacity" slider, ignored by both
+backends), sorted back-to-front by camera depth
 and drawn as soft-edged point sprites sized to the grid spacing. They blend
 over opaque terrain, water and spray while depth testing remains enabled and
 depth writes are disabled for the cloud pass. This cell-sprite view is not a

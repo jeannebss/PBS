@@ -110,6 +110,7 @@ int App::run() {
     float airDensity = static_cast<float>(simulationParams.rhoAir);
     float sprayLifetime = static_cast<float>(simulationParams.sprayLifetime);
     float cloudBuoyancy = static_cast<float>(simulationParams.cloudBuoyancy);
+    float cloudOpacity = static_cast<float>(simulationParams.cloudOpacity);
 
     while (rendererReady && exitCode == EXIT_SUCCESS &&
            !glfwWindowShouldClose(window)) {
@@ -147,6 +148,7 @@ int App::run() {
         ImGui::SliderFloat("Air density", &airDensity, 0.0f, 3.0f);
         ImGui::SliderFloat("Spray lifetime", &sprayLifetime, 0.1f, 5.0f);
         ImGui::SliderFloat("Cloud buoyancy", &cloudBuoyancy, 0.0f, 0.02f);
+        ImGui::SliderFloat("Cloud opacity", &cloudOpacity, 0.0f, 1.0f);
         if (ImGui::Button("Step"))
             stepRequested = true;
         ImGui::SameLine();
@@ -161,6 +163,8 @@ int App::run() {
         simulationParams.rhoAir = airDensity;
         simulationParams.sprayLifetime = sprayLifetime;
         simulationParams.cloudBuoyancy = cloudBuoyancy;
+        simulationParams.cloudOpacity = cloudOpacity;
+        renderer.setCloudOpacity(cloudOpacity);
 
         if (backendAvailable && (running || stepRequested)) {
             const int count = running ? substeps : 1;
