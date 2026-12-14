@@ -42,6 +42,7 @@ enum class MemorySpace {
 };
 
 struct FloatArrayView {
+    // Borrowed until the next step/reset; host must not dereference ComputeDevice.
     const float* data = nullptr;
     std::size_t length = 0;
     MemorySpace memorySpace = MemorySpace::Host;

@@ -212,7 +212,7 @@ switch and no `#ifdef` in `app/` or `render/`.
 | --- | --- |
 | `Params` | Plain data: physical constants, SPH kernel coefficients, timestep, capacities, CFL estimate. Usable from host and device code. |
 | `Scene` | Plain data: scene dimensions and analytic geometry parameters. |
-| `SimulationView` | Borrowed, read-only description of what the renderer needs: positions, cloud density, counts, grid dimensions. |
+| `SimulationView` | Borrowed, read-only description of positions, velocities, cloud density, counts and grid dimensions. |
 | `FloatArrayView` | One contiguous float array: pointer, **length in floats**, and `MemorySpace`. |
 | `MemorySpace` | `Host` or `ComputeDevice`. |
 
@@ -244,7 +244,7 @@ What may cross each boundary, and what must stay behind it:
 | `Simulation` → backend | `Params`, `Scene`, commands | Window, renderer and GL state |
 | Backend → renderer | `SimulationView` (borrowed): positions, cloud density, counts, grid dimensions, `MemorySpace` | `cudaStream_t`, device allocations as CUDA types, Eigen types, SPH intermediates, ping-pong buffers, neighbor structures, solver state |
 | Renderer → OpenGL | Uploaded copies in GL buffers | Pointers into backend memory |
-| CUDA device memory → GL buffer | Registered CUDA/OpenGL interop copy, or staged host copy if interop is unavailable | The distinction is hidden inside `CudaGLBuffer` |
+| CUDA device memory → GL buffer | Registered CUDA/OpenGL interop copy; on failure the renderer requests a host view | `CudaGLBuffer` checks map, copy and unmap results |
 
 Rules that follow from this:
 
@@ -322,7 +322,7 @@ App
 | **Unit confusion** | `FloatArrayView` length is in **floats**. Particle `count` is in **particles**. Use the length for byte transfers (`length * sizeof(float)`), and the count for draw calls. Three floats per particle for positions and velocities. |
 | **Out-of-range reads** | Read no more than the length the view reports. Do not infer size from capacity (`maxParticles`). |
 | **Concurrent mutation** | A view must not be read while the backend is stepping. The renderer reads between steps, never during one. |
-| **Interop failure mistaken for success** | If CUDA/OpenGL interop registration fails, `CudaGLBuffer` stages through host memory. CUDA errors must be checked and not treated as a successful direct copy. |
+| **Interop failure mistaken for success** | `CudaGLBuffer` reports registration, mapping and copy failures. The renderer requests a host view and retries; a failed direct transfer is never reported as success. |
 | **Stale topology** | If grid dimensions or cell size ever become editable, changing them must go through `reset`, which rebuilds grid storage, solid masks and the sparse matrix. |
 | **Invalid parameter combinations** | Grid dimensions, cell size, capacities and SPH spacing have validity and memory implications. Not every combination has been validated. |
 
@@ -339,13 +339,14 @@ Every new consumer of a view (renderer feature, diagnostic) must:
 
 ### Startup
 
-1. `main` constructs `App`.
-2. `App` creates the GLFW window and makes its OpenGL context current.
-3. If the context is valid, `GpuContext` attempts CUDA/OpenGL device matching
-   (CUDA executable only; the CPU build compiles the no-CUDA context path).
-4. `Simulation` constructs the backend from the linked factory and calls
-   `reset` with default parameters.
-5. `Renderer` creates shaders, terrain geometry, VAOs and initial GL buffers.
+1. `main` creates a GLFW window, makes its OpenGL context current and loads
+   GLAD.
+2. `GpuContext` attempts CUDA/OpenGL device matching (CUDA executable only;
+   the CPU build compiles the no-CUDA context path).
+3. `App` constructs the simulation backend from the linked factory and resets
+   it with default parameters.
+4. `main` allocates host/OpenGL buffers and registers the particle buffers for
+   CUDA interop when device matching succeeds.
 
 ### Per frame
 
@@ -376,8 +377,9 @@ sequenceDiagram
    substep controls.
 4. `SimulationBackend::step` updates backend state.
 5. `Simulation::view` returns non-owning host or device arrays.
-6. `Renderer::draw` uploads positions and density to GL buffers, then draws
-   terrain, cloud, water and spray.
+6. The renderer uploads host arrays with OpenGL or synchronously maps and copies
+   device arrays into registered GL buffers, then draws terrain, cloud, water
+   and spray. All views are consumed before another step or reset.
 7. `Window::endFrame` swaps buffers and writes a requested capture frame.
 
 **Upload paths**
@@ -385,8 +387,13 @@ sequenceDiagram
 | Backend | Path |
 | --- | --- |
 | CPU | Host arrays uploaded with `glBufferSubData` |
-| CUDA, interop available | Device arrays copied into registered CUDA/OpenGL buffers |
-| CUDA, interop unavailable | Device data staged through host memory (slower) |
+| CUDA, interop available | Water and spray position arrays copied into registered CUDA/OpenGL buffers |
+| CUDA, interop unavailable | Backend returns host-staged particle and cloud arrays (slower) |
+
+Cloud density is still staged to the host so the renderer can select occupied
+cells. If registration, mapping or a device-to-GL copy fails, the renderer
+reports the error and retries the frame using a host-staged view. Particle
+views are synchronous and borrowed only until the next step or reset.
 
 ### Simulation step order
 
@@ -411,8 +418,10 @@ device cloud cells. The cloud solver applies sources, buoyancy, boundary
 conditions, semi-Lagrangian velocity advection, pressure projection and density
 advection/fade. Pressure is warm-started between steps and solved with
 matrix-free Jacobi-preconditioned conjugate gradient, capped at 200 iterations
-with relative residual tolerance `1e-5`. Particle positions, cloud density and
-cell-centered cloud velocity are copied into host-staged view arrays. The
+with relative residual tolerance `1e-5`. CUDA particle position and velocity
+views can remain device-resident for rendering; cloud density is host-staged
+for occupied-cell selection. If CUDA/OpenGL interop is unavailable, the
+backend provides host-staged particle views as a checked fallback. The
 timestep is capped using the maximum-speed reduction. The CPU backend uses
 standard vectors with Eigen intermediates.
 
@@ -422,10 +431,10 @@ standard vectors with Eigen intermediates.
 
 ### Application
 
-- `src/main.cpp` creates `App` and returns the result of its main loop.
-- `src/app/App.h` declares ownership and lifetime ordering.
-- `src/app/App.cpp` initializes the graphics context, constructs the simulation
-  and renderer, runs frame updates and connects playback controls to steps.
+- `src/main.cpp` owns the GLFW/OpenGL frame loop, initializes GPU interop,
+  creates `App` and draws scene data.
+- `src/app/App.h` declares the application facade.
+- `src/app/App.cpp` connects application calls to the simulation facade.
 
 ### Window and rendering
 

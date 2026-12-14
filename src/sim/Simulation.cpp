@@ -24,8 +24,9 @@ void Simulation::step() {
         backend->step(P, scene);
 }
 
-const SimulationView& Simulation::view() {
-    currentView = backend ? backend->view() : SimulationView{};
+const SimulationView& Simulation::view(MemorySpace preferredMemorySpace) {
+    currentView = backend ? backend->view(preferredMemorySpace)
+                          : SimulationView{};
     return currentView;
 }
 

@@ -195,17 +195,17 @@ cell-centered velocity within 10%, and 50-step spray positions within
 **Goal:** Replace the host-staged path with direct device-to-OpenGL transfer
 where possible, without unsafe host reads of device memory.
 
-- [ ] Add the graphics/compute context layer and CUDA/OpenGL device matching
+- [x] Add the graphics/compute context layer and CUDA/OpenGL device matching
   for the CUDA executable.
-- [ ] Upload host arrays using the CPU path and device arrays using
+- [x] Upload host arrays using the CPU path and device arrays using
   CUDA/OpenGL interop where available.
-- [ ] Keep the checked host-staging fallback for when interop cannot be used,
+- [x] Keep the checked host-staging fallback for when interop cannot be used,
   and make sure a CUDA error is never reported as a successful direct copy.
-- [ ] Enforce view lifetimes and complete all reads and uploads before the next
+- [x] Enforce view lifetimes and complete all reads and uploads before the next
   simulation step or reset.
-- [ ] Release registered interop resources while the OpenGL context is still
+- [x] Release registered interop resources while the OpenGL context is still
   valid.
-- [ ] Verify that CPU rendering remains free of CUDA runtime dependencies.
+- [x] Verify that CPU rendering remains free of CUDA runtime dependencies.
 
 **Acceptance:** Both executables render the same required scene elements; the
 renderer branches on memory space, not backend identity, and never dereferences

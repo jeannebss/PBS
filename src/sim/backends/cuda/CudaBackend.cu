@@ -907,6 +907,33 @@ __global__ void cellCenteredCloudVelocity(const double* velocityX,
                                                       params.cloudNy]));
 }
 
+__global__ void packWaterView(const Particle* particles, int count,
+                              float* positions, float* velocities) {
+    const int i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i >= count)
+        return;
+    const Particle& particle = particles[i];
+    const int offset = 3 * i;
+    positions[offset] = particle.x;
+    positions[offset + 1] = particle.y;
+    positions[offset + 2] = particle.z;
+    velocities[offset] = particle.vx;
+    velocities[offset + 1] = particle.vy;
+    velocities[offset + 2] = particle.vz;
+}
+
+__global__ void packSprayView(const SprayParticle* particles, int count,
+                              float* positions) {
+    const int i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i >= count)
+        return;
+    const SprayParticle& particle = particles[i];
+    const int offset = 3 * i;
+    positions[offset] = particle.x;
+    positions[offset + 1] = particle.y;
+    positions[offset + 2] = particle.z;
+}
+
 __device__ bool segmentIntersectsSolid(float3 from, float3 to,
                                        const DeviceParams& params,
                                        float3& closest, float3& normal) {
@@ -1120,8 +1147,11 @@ struct CudaBackend::Impl {
     Scene scene;
     Particle* particles = nullptr;
     Particle* compacted = nullptr;
+    float* waterPositionView = nullptr;
+    float* waterVelocityView = nullptr;
     SprayParticle* sprays = nullptr;
     SprayParticle* compactedSprays = nullptr;
+    float* sprayPositionView = nullptr;
     CloudCell* cloudCells = nullptr;
     unsigned char* cloudSolids = nullptr;
     double* cloudVelocityX = nullptr;
@@ -1188,6 +1218,12 @@ struct CudaBackend::Impl {
             return;
         }
 
+        const cudaError_t currentDeviceStatus = cudaGetDevice(&device);
+        if (currentDeviceStatus != cudaSuccess) {
+            deviceError = cudaGetErrorString(currentDeviceStatus);
+            cudaGetLastError();
+            return;
+        }
         cudaDeviceProp properties{};
         const cudaError_t propertyStatus = cudaGetDeviceProperties(&properties, device);
         if (propertyStatus != cudaSuccess) {
@@ -1247,6 +1283,9 @@ struct CudaBackend::Impl {
         if (sprays) cudaFree(sprays);
         if (compacted) cudaFree(compacted);
         if (particles) cudaFree(particles);
+        if (sprayPositionView) cudaFree(sprayPositionView);
+        if (waterVelocityView) cudaFree(waterVelocityView);
+        if (waterPositionView) cudaFree(waterPositionView);
         cloudReductionStorage = nullptr;
         spraySelectStorage = nullptr;
         selectStorage = nullptr;
@@ -1281,10 +1320,13 @@ struct CudaBackend::Impl {
         sprays = nullptr;
         compacted = nullptr;
         particles = nullptr;
+        waterPositionView = nullptr;
+        waterVelocityView = nullptr;
         capacity = 0;
         count = 0;
         sprayCapacity = 0;
         sprayCount = 0;
+        sprayPositionView = nullptr;
         cloudCellCount = 0;
         selectStorageBytes = 0;
         spraySelectStorageBytes = 0;
@@ -1395,6 +1437,12 @@ struct CudaBackend::Impl {
                   "allocate CUDA water particles");
         checkCuda(cudaMalloc(&compacted, capacity * sizeof(Particle)),
                   "allocate CUDA compaction buffer");
+        checkCuda(cudaMalloc(&waterPositionView,
+                             capacity * 3 * sizeof(float)),
+                  "allocate CUDA water position view");
+        checkCuda(cudaMalloc(&waterVelocityView,
+                             capacity * 3 * sizeof(float)),
+                  "allocate CUDA water velocity view");
         checkCuda(cudaMalloc(&cellHeads, numberOfCells * sizeof(int)),
                   "allocate CUDA SPH cell heads");
         checkCuda(cudaMalloc(&nextParticle, capacity * sizeof(int)),
@@ -1405,6 +1453,10 @@ struct CudaBackend::Impl {
                              static_cast<std::size_t>(sprayCapacity) *
                                  sizeof(SprayParticle)),
                   "allocate CUDA spray particles");
+        checkCuda(cudaMalloc(&sprayPositionView,
+                             static_cast<std::size_t>(sprayCapacity) * 3 *
+                                 sizeof(float)),
+                  "allocate CUDA spray position view");
         checkCuda(cudaMalloc(&compactedSprays,
                              static_cast<std::size_t>(sprayCapacity) *
                                  sizeof(SprayParticle)),
@@ -1963,45 +2015,89 @@ void CudaBackend::step(const Params& params, const Scene& scene) {
     impl->advanceCloud(deviceParams);
 }
 
-SimulationView CudaBackend::view() const {
+SimulationView CudaBackend::view(MemorySpace preferredMemorySpace) const {
     if (!available() || impl->particles == nullptr)
         return {};
-    std::vector<Particle> hostParticles(static_cast<std::size_t>(impl->count));
-    if (impl->count > 0) {
-        checkCuda(cudaMemcpy(hostParticles.data(), impl->particles,
-                             hostParticles.size() * sizeof(Particle),
-                             cudaMemcpyDeviceToHost),
-                  "stage CUDA water view to host");
+    SimulationView result;
+    if (preferredMemorySpace == MemorySpace::ComputeDevice) {
+        if (impl->count > 0) {
+            const int blocks =
+                (impl->count + kBlockSize - 1) / kBlockSize;
+            packWaterView<<<blocks, kBlockSize>>>(
+                impl->particles, impl->count, impl->waterPositionView,
+                impl->waterVelocityView);
+            checkLaunch("pack CUDA water render view");
+        }
+        if (impl->sprayCount > 0) {
+            const int blocks =
+                (impl->sprayCount + kBlockSize - 1) / kBlockSize;
+            packSprayView<<<blocks, kBlockSize>>>(
+                impl->sprays, impl->sprayCount, impl->sprayPositionView);
+            checkLaunch("pack CUDA spray render view");
+        }
+        result.waterPositions = {
+            impl->waterPositionView,
+            static_cast<std::size_t>(impl->count) * 3,
+            MemorySpace::ComputeDevice};
+        result.waterVelocities = {
+            impl->waterVelocityView,
+            static_cast<std::size_t>(impl->count) * 3,
+            MemorySpace::ComputeDevice};
+        result.sprayPositions = {
+            impl->sprayPositionView,
+            static_cast<std::size_t>(impl->sprayCount) * 3,
+            MemorySpace::ComputeDevice};
+    } else {
+        std::vector<Particle> hostParticles(
+            static_cast<std::size_t>(impl->count));
+        if (impl->count > 0) {
+            checkCuda(cudaMemcpy(hostParticles.data(), impl->particles,
+                                 hostParticles.size() * sizeof(Particle),
+                                 cudaMemcpyDeviceToHost),
+                      "stage CUDA water view to host");
+        }
+        impl->stagedPositions.resize(
+            static_cast<std::size_t>(impl->count) * 3);
+        impl->stagedVelocities.resize(
+            static_cast<std::size_t>(impl->count) * 3);
+        for (int i = 0; i < impl->count; ++i) {
+            const Particle& p = hostParticles[static_cast<std::size_t>(i)];
+            const std::size_t offset = static_cast<std::size_t>(i) * 3;
+            impl->stagedPositions[offset] = p.x;
+            impl->stagedPositions[offset + 1] = p.y;
+            impl->stagedPositions[offset + 2] = p.z;
+            impl->stagedVelocities[offset] = p.vx;
+            impl->stagedVelocities[offset + 1] = p.vy;
+            impl->stagedVelocities[offset + 2] = p.vz;
+        }
+        std::vector<SprayParticle> hostSpray(
+            static_cast<std::size_t>(impl->sprayCount));
+        if (impl->sprayCount > 0) {
+            checkCuda(cudaMemcpy(hostSpray.data(), impl->sprays,
+                                 hostSpray.size() * sizeof(SprayParticle),
+                                 cudaMemcpyDeviceToHost),
+                      "stage CUDA spray view to host");
+        }
+        impl->stagedSprayPositions.resize(
+            static_cast<std::size_t>(impl->sprayCount) * 3);
+        for (int i = 0; i < impl->sprayCount; ++i) {
+            const SprayParticle& p = hostSpray[static_cast<std::size_t>(i)];
+            const std::size_t offset = static_cast<std::size_t>(i) * 3;
+            impl->stagedSprayPositions[offset] = p.x;
+            impl->stagedSprayPositions[offset + 1] = p.y;
+            impl->stagedSprayPositions[offset + 2] = p.z;
+        }
+        result.waterPositions = {
+            impl->stagedPositions.data(), impl->stagedPositions.size(),
+            MemorySpace::Host};
+        result.waterVelocities = {
+            impl->stagedVelocities.data(), impl->stagedVelocities.size(),
+            MemorySpace::Host};
+        result.sprayPositions = {
+            impl->stagedSprayPositions.data(),
+            impl->stagedSprayPositions.size(), MemorySpace::Host};
     }
-    impl->stagedPositions.resize(static_cast<std::size_t>(impl->count) * 3);
-    impl->stagedVelocities.resize(static_cast<std::size_t>(impl->count) * 3);
-    for (int i = 0; i < impl->count; ++i) {
-        const Particle& p = hostParticles[static_cast<std::size_t>(i)];
-        const std::size_t offset = static_cast<std::size_t>(i) * 3;
-        impl->stagedPositions[offset] = p.x;
-        impl->stagedPositions[offset + 1] = p.y;
-        impl->stagedPositions[offset + 2] = p.z;
-        impl->stagedVelocities[offset] = p.vx;
-        impl->stagedVelocities[offset + 1] = p.vy;
-        impl->stagedVelocities[offset + 2] = p.vz;
-    }
-    std::vector<SprayParticle> hostSpray(
-        static_cast<std::size_t>(impl->sprayCount));
-    if (impl->sprayCount > 0) {
-        checkCuda(cudaMemcpy(hostSpray.data(), impl->sprays,
-                             hostSpray.size() * sizeof(SprayParticle),
-                             cudaMemcpyDeviceToHost),
-                  "stage CUDA spray view to host");
-    }
-    impl->stagedSprayPositions.resize(
-        static_cast<std::size_t>(impl->sprayCount) * 3);
-    for (int i = 0; i < impl->sprayCount; ++i) {
-        const SprayParticle& p = hostSpray[static_cast<std::size_t>(i)];
-        const std::size_t offset = static_cast<std::size_t>(i) * 3;
-        impl->stagedSprayPositions[offset] = p.x;
-        impl->stagedSprayPositions[offset + 1] = p.y;
-        impl->stagedSprayPositions[offset + 2] = p.z;
-    }
+
     const int cloudBlocks =
         (impl->cloudCellCount + kBlockSize - 1) / kBlockSize;
     cellCenteredCloudVelocity<<<cloudBlocks, kBlockSize>>>(
@@ -2021,24 +2117,24 @@ SimulationView CudaBackend::view() const {
     for (std::size_t i = 0; i < hostCloudDensity.size(); ++i)
         impl->stagedCloudDensity[i] =
             static_cast<float>(hostCloudDensity[i]);
-    impl->stagedCloudVelocity.resize(hostCloudDensity.size() * 3);
-    checkCuda(cudaMemcpy(impl->stagedCloudVelocity.data(),
-                         impl->cloudVelocityView,
-                         impl->stagedCloudVelocity.size() * sizeof(float),
-                         cudaMemcpyDeviceToHost),
-              "stage CUDA cloud velocity view to host");
 
-    SimulationView result;
-    result.waterPositions = {impl->stagedPositions.data(),
-                             impl->stagedPositions.size(), MemorySpace::Host};
-    result.waterVelocities = {impl->stagedVelocities.data(),
-                              impl->stagedVelocities.size(), MemorySpace::Host};
-    result.sprayPositions = {impl->stagedSprayPositions.data(),
-                             impl->stagedSprayPositions.size(), MemorySpace::Host};
     result.cloudDensity = {impl->stagedCloudDensity.data(),
                            impl->stagedCloudDensity.size(), MemorySpace::Host};
-    result.cloudVelocity = {impl->stagedCloudVelocity.data(),
-                            impl->stagedCloudVelocity.size(), MemorySpace::Host};
+    if (preferredMemorySpace == MemorySpace::ComputeDevice) {
+        result.cloudVelocity = {
+            impl->cloudVelocityView, hostCloudDensity.size() * 3,
+            MemorySpace::ComputeDevice};
+    } else {
+        impl->stagedCloudVelocity.resize(hostCloudDensity.size() * 3);
+        checkCuda(cudaMemcpy(impl->stagedCloudVelocity.data(),
+                             impl->cloudVelocityView,
+                             impl->stagedCloudVelocity.size() * sizeof(float),
+                             cudaMemcpyDeviceToHost),
+                  "stage CUDA cloud velocity view to host");
+        result.cloudVelocity = {
+            impl->stagedCloudVelocity.data(),
+            impl->stagedCloudVelocity.size(), MemorySpace::Host};
+    }
     result.waterCount = static_cast<std::size_t>(impl->count);
     result.sprayCount = static_cast<std::size_t>(impl->sprayCount);
     result.cloudNx = impl->params.nx;

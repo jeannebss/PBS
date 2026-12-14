@@ -1,6 +1,8 @@
 #include "sim/backends/cuda/CudaBackend.h"
 #include "sim/backends/eigen/CpuBackend.h"
 
+#include <cuda_runtime_api.h>
+
 #include <algorithm>
 #include <cmath>
 #include <cstdlib>
@@ -63,6 +65,57 @@ void validateView(const SimulationView& view) {
         require(std::isfinite(speed), "non-finite water velocity");
         require(speed < 1000.0, "water speed exceeded safety limit");
     }
+}
+
+void verifyDeviceRenderView(CudaBackend& backend,
+                            const SimulationView& hostView) {
+    const SimulationView deviceView =
+        backend.view(MemorySpace::ComputeDevice);
+    require(deviceView.waterPositions.memorySpace ==
+                MemorySpace::ComputeDevice &&
+                deviceView.waterVelocities.memorySpace ==
+                    MemorySpace::ComputeDevice &&
+                deviceView.sprayPositions.memorySpace ==
+                    MemorySpace::ComputeDevice &&
+                deviceView.cloudVelocity.memorySpace ==
+                    MemorySpace::ComputeDevice &&
+                deviceView.cloudDensity.memorySpace == MemorySpace::Host,
+            "CUDA render view did not expose device-resident particle data");
+    require(deviceView.waterPositions.length ==
+                hostView.waterPositions.length &&
+                deviceView.waterVelocities.length ==
+                    hostView.waterVelocities.length &&
+                deviceView.sprayPositions.length ==
+                    hostView.sprayPositions.length &&
+                deviceView.cloudVelocity.length ==
+                    hostView.cloudVelocity.length,
+            "CUDA device render view lengths differ from host view");
+
+    const auto copyAndCompare = [](const FloatArrayView& device,
+                                   const FloatArrayView& host,
+                                   const char* field) {
+        std::vector<float> staged(device.length);
+        if (device.length != 0) {
+            const cudaError_t status = cudaMemcpy(
+                staged.data(), device.data, device.length * sizeof(float),
+                cudaMemcpyDeviceToHost);
+            if (status != cudaSuccess)
+                throw std::runtime_error(
+                    std::string("Could not stage CUDA ") + field +
+                    " render view: " + cudaGetErrorString(status));
+        }
+        for (std::size_t i = 0; i < device.length; ++i)
+            require(staged[i] == host.data[i],
+                    "CUDA device render view differs from host staging");
+    };
+    copyAndCompare(deviceView.waterPositions, hostView.waterPositions,
+                   "water positions");
+    copyAndCompare(deviceView.waterVelocities, hostView.waterVelocities,
+                   "water velocities");
+    copyAndCompare(deviceView.sprayPositions, hostView.sprayPositions,
+                   "spray positions");
+    copyAndCompare(deviceView.cloudVelocity, hostView.cloudVelocity,
+                   "cloud velocity");
 }
 
 void compareCloudFields(const SimulationView& reference,
@@ -146,6 +199,7 @@ int main() {
             const SimulationView cpuView = cpu.view();
             const SimulationView cudaView = cuda.view();
             validateView(cudaView);
+            verifyDeviceRenderView(cuda, cudaView);
             require(cpuView.waterCount == cudaView.waterCount,
                     "CPU and CUDA water particle counts differ");
 

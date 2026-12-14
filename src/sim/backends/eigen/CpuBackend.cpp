@@ -43,7 +43,8 @@ void CpuBackend::step(const Params& newParams, const Scene& newScene) {
     spraySolver->step();
 }
 
-SimulationView CpuBackend::view() const {
+SimulationView CpuBackend::view(MemorySpace preferredMemorySpace) const {
+    (void)preferredMemorySpace;
     waterPositions.clear();
     waterPositions.reserve(water.size() * 3);
     for (const Vec3& position : water.x) {

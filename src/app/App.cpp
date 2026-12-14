@@ -26,6 +26,6 @@ void App::step() {
     simulation.step();
 }
 
-const SimulationView& App::view() {
-    return simulation.view();
+const SimulationView& App::view(MemorySpace preferredMemorySpace) {
+    return simulation.view(preferredMemorySpace);
 }

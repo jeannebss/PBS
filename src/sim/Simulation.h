@@ -15,7 +15,8 @@ public:
     std::string unavailableReason() const;
     void reset();
     void step();
-    const SimulationView& view();
+    const SimulationView& view(
+        MemorySpace preferredMemorySpace = MemorySpace::Host);
 
     Params& params();
     const Params& params() const;

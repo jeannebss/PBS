@@ -93,8 +93,11 @@ endif()
 add_executable(waterfall_cpu
     src/main.cpp
     src/app/App.cpp
+    src/gpu_context/CudaGLBuffer.cpp
+    src/gpu_context/GpuContext.cpp
     src/sim/backends/eigen/CpuBackendFactory.cpp)
 target_link_libraries(waterfall_cpu PRIVATE waterfall_eigen glfw glad imgui)
+target_compile_definitions(waterfall_cpu PRIVATE WATERFALL_HAS_CUDA=0)
 set_target_properties(waterfall_cpu PROPERTIES OUTPUT_NAME waterfall)
 
 add_executable(waterfall_baseline
@@ -142,7 +145,10 @@ if(WATERFALL_BUILD_CUDA)
     add_executable(waterfall_cuda
         src/main.cpp
         src/app/App.cpp
+        src/gpu_context/CudaGLBuffer.cpp
+        src/gpu_context/GpuContext.cpp
         src/sim/backends/cuda/CudaBackendFactory.cpp)
+    target_compile_definitions(waterfall_cuda PRIVATE WATERFALL_HAS_CUDA=1)
     set_target_properties(waterfall_cuda PROPERTIES
         CUDA_SEPARABLE_COMPILATION ON)
     target_link_libraries(waterfall_cuda PRIVATE

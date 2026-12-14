@@ -16,7 +16,8 @@ public:
     const Params& params() const;
     void reset();
     void step();
-    const SimulationView& view();
+    const SimulationView& view(
+        MemorySpace preferredMemorySpace = MemorySpace::Host);
 
 private:
     Simulation simulation;

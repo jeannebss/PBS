@@ -17,7 +17,8 @@ public:
     bool available() const override;
     void reset(const Params& params, const Scene& scene) override;
     void step(const Params& params, const Scene& scene) override;
-    SimulationView view() const override;
+    SimulationView view(
+        MemorySpace preferredMemorySpace = MemorySpace::Host) const override;
 
 private:
     Params params;

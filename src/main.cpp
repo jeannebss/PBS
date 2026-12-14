@@ -1,4 +1,6 @@
 #include "app/App.h"
+#include "gpu_context/CudaGLBuffer.h"
+#include "gpu_context/GpuContext.h"
 
 #include <glad/glad.h>
 #include <GLFW/glfw3.h>
@@ -6,6 +8,7 @@
 #include <backends/imgui_impl_glfw.h>
 #include <backends/imgui_impl_opengl3.h>
 
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -62,14 +65,13 @@ void main() {
     return program;
 }
 
-void drawArrays(GLuint vao, GLuint buffer, const std::vector<float>& data,
-                GLsizei count, GLuint program, GLint tintLocation,
+void drawArrays(GLuint vao, const CudaGLBuffer& buffer, GLsizei count,
+                GLuint program, GLint tintLocation,
                 float r, float g, float b) {
     if (count == 0)
         return;
     glBindVertexArray(vao);
-    glBindBuffer(GL_ARRAY_BUFFER, buffer);
-    glBufferData(GL_ARRAY_BUFFER, data.size() * sizeof(float), data.data(), GL_DYNAMIC_DRAW);
+    glBindBuffer(GL_ARRAY_BUFFER, buffer.handle());
     glEnableVertexAttribArray(0);
     glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, 0, nullptr);
     glUniform4f(tintLocation, r, g, b, 1.0f);
@@ -110,6 +112,15 @@ int main() {
     ImGui_ImplGlfw_InitForOpenGL(window, true);
     ImGui_ImplOpenGL3_Init("#version 330");
 
+    GpuContext gpuContext;
+    const bool cudaInteropAvailable = gpuContext.initialize();
+#if defined(WATERFALL_HAS_CUDA) && WATERFALL_HAS_CUDA
+    if (!cudaInteropAvailable)
+        std::fprintf(stderr,
+                     "CUDA/OpenGL interop unavailable; using host-staged rendering: %s\n",
+                     gpuContext.unavailableReason().c_str());
+#endif
+
     App app;
     const bool backendAvailable = app.available();
     if (!backendAvailable) {
@@ -132,12 +143,51 @@ int main() {
     GLuint program = createProgram();
     glUseProgram(program);
     GLint tintLocation = glGetUniformLocation(program, "tint");
-    GLuint vao, waterBuffer, sprayBuffer, cloudBuffer, terrainBuffer;
+    GLuint vao, terrainBuffer;
     glGenVertexArrays(1, &vao);
-    glGenBuffers(1, &waterBuffer);
-    glGenBuffers(1, &sprayBuffer);
-    glGenBuffers(1, &cloudBuffer);
     glGenBuffers(1, &terrainBuffer);
+
+    const SimulationView& initialView = app.view(MemorySpace::Host);
+    CudaGLBuffer waterBuffer;
+    CudaGLBuffer sprayBuffer;
+    CudaGLBuffer cloudBuffer;
+    std::string bufferError;
+    std::string interopBufferError;
+    const std::size_t waterCapacity = std::max(
+        params.maxParticles, initialView.waterCount) * 3 * sizeof(float);
+    const std::size_t sprayCapacity =
+        std::max<std::size_t>(1, params.maxSpray) * 3 * sizeof(float);
+    const std::size_t cloudCapacity =
+        initialView.cloudDensity.length * 3 * sizeof(float);
+    bool renderBuffersReady =
+        waterBuffer.create(gpuContext, waterCapacity, bufferError);
+    if (renderBuffersReady && cudaInteropAvailable &&
+        !waterBuffer.supportsDeviceUpload())
+        interopBufferError = bufferError;
+    if (renderBuffersReady)
+        renderBuffersReady =
+            sprayBuffer.create(gpuContext, sprayCapacity, bufferError);
+    if (renderBuffersReady && cudaInteropAvailable &&
+        !sprayBuffer.supportsDeviceUpload()) {
+        if (!interopBufferError.empty())
+            interopBufferError += "; ";
+        interopBufferError += bufferError;
+    }
+    if (renderBuffersReady)
+        renderBuffersReady = cloudBuffer.create(
+            gpuContext, cloudCapacity, bufferError, false);
+    if (!renderBuffersReady)
+        std::fprintf(stderr, "Render buffer initialization failed: %s\n",
+                     bufferError.c_str());
+
+    const bool useDeviceViews =
+        cudaInteropAvailable && waterBuffer.supportsDeviceUpload() &&
+        sprayBuffer.supportsDeviceUpload();
+    if (cudaInteropAvailable && !useDeviceViews) {
+        std::fprintf(stderr,
+                     "CUDA/OpenGL buffer registration failed; using host-staged rendering: %s\n",
+                     interopBufferError.c_str());
+    }
 
     const std::vector<float> terrainPositions = {
         -0.10f, 0.20f, -0.02f, 1.00f, 0.20f, -0.02f, 1.00f, 3.00f, -0.02f,
@@ -146,7 +196,8 @@ int main() {
         1.00f, 0.00f, -0.02f, 4.00f, 0.20f, -0.02f, 1.00f, 0.20f, -0.02f,
     };
 
-    while (!glfwWindowShouldClose(window)) {
+    int exitCode = renderBuffersReady ? EXIT_SUCCESS : EXIT_FAILURE;
+    while (renderBuffersReady && !glfwWindowShouldClose(window)) {
         glfwPollEvents();
         int framebufferWidth, framebufferHeight;
         glfwGetFramebufferSize(window, &framebufferWidth, &framebufferHeight);
@@ -193,38 +244,60 @@ int main() {
             stepRequested = false;
         }
 
-        const SimulationView& view = app.view();
-        std::vector<float> waterPositions;
-        if (view.waterPositions.memorySpace == MemorySpace::Host &&
-            view.waterPositions.data != nullptr) {
-            waterPositions.assign(view.waterPositions.data,
-                                  view.waterPositions.data +
-                                      view.waterPositions.length);
-        }
-
-        std::vector<float> sprayPositions;
-        if (view.sprayPositions.memorySpace == MemorySpace::Host &&
-            view.sprayPositions.data != nullptr) {
-            sprayPositions.assign(view.sprayPositions.data,
-                                  view.sprayPositions.data +
-                                      view.sprayPositions.length);
-        }
-
+        const SimulationView* view = &app.view(
+            useDeviceViews ? MemorySpace::ComputeDevice : MemorySpace::Host);
         std::vector<float> cloudPositions;
-        cloudPositions.reserve(view.cloudDensity.length * 3);
-        if (view.cloudDensity.memorySpace == MemorySpace::Host &&
-            view.cloudDensity.data != nullptr) {
-            for (int k = 0; k < view.cloudNz; ++k)
-                for (int j = 0; j < view.cloudNy; ++j)
-                    for (int i = 0; i < view.cloudNx; ++i) {
-                    float density = view.cloudDensity.data[
-                        i + view.cloudNx * (j + view.cloudNy * k)];
-                    if (density > 0.001f)
-                        cloudPositions.insert(cloudPositions.end(),
-                                              {(i + 0.5f) * static_cast<float>(view.cloudSpacing),
-                                               (j + 0.5f) * static_cast<float>(view.cloudSpacing),
-                                               (k + 0.5f) * static_cast<float>(view.cloudSpacing)});
-                }
+        const auto buildCloudPositions =
+            [&](const SimulationView& simulationView) {
+                cloudPositions.clear();
+                cloudPositions.reserve(simulationView.cloudDensity.length * 3);
+                if (simulationView.cloudDensity.memorySpace != MemorySpace::Host ||
+                    !simulationView.cloudDensity.data)
+                    return;
+                for (int k = 0; k < simulationView.cloudNz; ++k)
+                    for (int j = 0; j < simulationView.cloudNy; ++j)
+                        for (int i = 0; i < simulationView.cloudNx; ++i) {
+                            const float density =
+                                simulationView.cloudDensity.data[
+                                    i + simulationView.cloudNx *
+                                            (j + simulationView.cloudNy * k)];
+                            if (density > 0.001f)
+                                cloudPositions.insert(
+                                    cloudPositions.end(),
+                                    {(i + 0.5f) * static_cast<float>(
+                                         simulationView.cloudSpacing),
+                                     (j + 0.5f) * static_cast<float>(
+                                         simulationView.cloudSpacing),
+                                     (k + 0.5f) * static_cast<float>(
+                                         simulationView.cloudSpacing)});
+                        }
+            };
+        const auto uploadFrame =
+            [&](const SimulationView& simulationView, std::string& error) {
+                if (!waterBuffer.upload(simulationView.waterPositions, error) ||
+                    !sprayBuffer.upload(simulationView.sprayPositions, error))
+                    return false;
+                const FloatArrayView cloudView{
+                    cloudPositions.data(), cloudPositions.size(),
+                    MemorySpace::Host};
+                return cloudBuffer.upload(cloudView, error);
+            };
+        buildCloudPositions(*view);
+        std::string uploadError;
+        bool uploaded = uploadFrame(*view, uploadError);
+        if (!uploaded && useDeviceViews) {
+            std::fprintf(stderr,
+                         "CUDA/OpenGL upload failed; retrying with host-staged views: %s\n",
+                         uploadError.c_str());
+            view = &app.view(MemorySpace::Host);
+            buildCloudPositions(*view);
+            uploaded = uploadFrame(*view, uploadError);
+        }
+        if (!uploaded) {
+            std::fprintf(stderr, "Render data upload failed: %s\n",
+                         uploadError.c_str());
+            exitCode = EXIT_FAILURE;
+            break;
         }
 
         glClearColor(0.04f, 0.055f, 0.08f, 1.0f);
@@ -242,14 +315,14 @@ int main() {
         glDrawArrays(GL_TRIANGLES, 0,
                      static_cast<GLsizei>(terrainPositions.size() / 3));
 
-        drawArrays(vao, cloudBuffer, cloudPositions,
+        drawArrays(vao, cloudBuffer,
                    static_cast<GLsizei>(cloudPositions.size() / 3),
                    program, tintLocation, 0.55f, 0.75f, 1.0f);
-        drawArrays(vao, sprayBuffer, sprayPositions,
-                   static_cast<GLsizei>(sprayPositions.size() / 3),
+        drawArrays(vao, sprayBuffer,
+                   static_cast<GLsizei>(view->sprayCount),
                    program, tintLocation, 0.75f, 0.92f, 1.0f);
-        drawArrays(vao, waterBuffer, waterPositions,
-                   static_cast<GLsizei>(waterPositions.size() / 3),
+        drawArrays(vao, waterBuffer,
+                   static_cast<GLsizei>(view->waterCount),
                    program, tintLocation, 0.08f, 0.45f, 0.95f);
 
         ImGui::Render();
@@ -257,10 +330,26 @@ int main() {
         glfwSwapBuffers(window);
     }
 
+    std::string cleanupError;
+    const auto releaseBuffer = [&](CudaGLBuffer& buffer, const char* name) {
+        if (!buffer.release(cleanupError)) {
+            std::fprintf(stderr, "%s buffer release failed: %s\n", name,
+                         cleanupError.c_str());
+            exitCode = EXIT_FAILURE;
+        }
+    };
+    releaseBuffer(waterBuffer, "Water");
+    releaseBuffer(sprayBuffer, "Spray");
+    releaseBuffer(cloudBuffer, "Cloud");
+    if (!gpuContext.shutdown(cleanupError)) {
+        std::fprintf(stderr, "CUDA/OpenGL context shutdown failed: %s\n",
+                     cleanupError.c_str());
+        exitCode = EXIT_FAILURE;
+    }
+    releaseBuffer(waterBuffer, "Water");
+    releaseBuffer(sprayBuffer, "Spray");
+    releaseBuffer(cloudBuffer, "Cloud");
     glDeleteBuffers(1, &terrainBuffer);
-    glDeleteBuffers(1, &cloudBuffer);
-    glDeleteBuffers(1, &sprayBuffer);
-    glDeleteBuffers(1, &waterBuffer);
     glDeleteVertexArrays(1, &vao);
     glDeleteProgram(program);
     ImGui_ImplOpenGL3_Shutdown();
@@ -268,5 +357,5 @@ int main() {
     ImGui::DestroyContext();
     glfwDestroyWindow(window);
     glfwTerminate();
-    return EXIT_SUCCESS;
+    return exitCode;
 }
