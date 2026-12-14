@@ -216,14 +216,21 @@ a device pointer on the host.
 **Goal:** Make the two builds usable and establish confidence in their
 behavior and operating requirements.
 
-- [ ] Test reset, pause, single-step, repeated stepping and
-  invalid/unavailable backend behavior on both executables.
-- [ ] Measure CPU and GPU runtime and memory use on the GTX 1070; tune
-  practical CPU defaults and identify CUDA limits.
+- [x] Run headless CPU/CUDA checks for reset, repeated stepping, and rejection
+  of an invalid CUDA configuration.
+- [ ] Manually test GUI reset, pause, single-step, and unavailable-backend
+  behavior on both executables.
+- [x] Measure CPU baseline runtime and memory and the CUDA checker runtime,
+  host memory and device memory on the GTX 1070; record the measured workloads
+  and results in `README.md` and `ARCHITECTURE.md`.
+- [ ] Tune practical CPU defaults and determine CUDA capacity limits with
+  representative full-size workloads.
 - [ ] Measure the cost of the host-staged fallback against direct interop.
-- [ ] Verify the Docker build and the host run instructions on the supported
-  Linux/NVIDIA setup.
-- [ ] Update `README.md` and `ARCHITECTURE.md` to match the implemented
+- [x] Verify the Podman CUDA build and the headless host-run command on the
+  supported Linux/NVIDIA setup.
+- [ ] Verify both interactive application launch instructions and controls on
+  the supported display host.
+- [x] Update `README.md` and `ARCHITECTURE.md` to match the implemented
   dependencies, targets, commands, limitations and known backend differences.
 
 **Acceptance:** A new developer can follow the documentation to build the

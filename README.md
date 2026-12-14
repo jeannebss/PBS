@@ -1,6 +1,9 @@
 # Waterfall
 
-Waterfall is a real-time 3D fluid, spray and cloud simulation.
+Waterfall is a fluid, spray and cloud simulation with separate Eigen/CPU and
+CUDA backends. The simulation data is three-dimensional; the current OpenGL
+viewer is still a side-on 2D projection. A navigable 3D scene and renderer are
+planned in Sprints 9-15.
 
 ## Supported development platform
 
@@ -25,10 +28,9 @@ cmake -S . -B build-cuda -DCMAKE_BUILD_TYPE=Release \
 cmake --build build-cuda --target waterfall_cuda -j
 ```
 
-The CUDA target requires `nvcc` and targets Pascal `sm_60` and `sm_61`. The CUDA
-backend implements water, inlet and spray simulation, including spray-source
-density and velocity accumulation. Cloud advection and pressure projection
-remain for a later sprint.
+The CUDA target requires `nvcc` and targets Pascal `sm_60` and `sm_61`. It
+implements inlet and water simulation, spray, and the coupled cloud advection
+and pressure projection.
 
 ### CUDA 12.9 container build
 
@@ -43,12 +45,18 @@ Podman is the default container engine; Docker can be selected with
 ```
 
 Build output is isolated in `build-cuda-container/`; the container is
-build-only. Copy or run the resulting `build-cuda-container/build/waterfall_cuda`
-binary on the Linux host. CUDA runtime and OpenGL interop require host NVIDIA
-drivers and a display; do not treat the container as the runtime environment.
+build-only. Run the resulting binary on the Linux host, where CUDA runtime and
+OpenGL interop require host NVIDIA drivers and a display:
 
-On a host with a supported NVIDIA GPU and driver, run the headless water and
-spray comparisons with:
+```bash
+./run-waterfall.sh ./build-cuda-container/build/waterfall_cuda
+```
+
+The CPU application is `./build/waterfall`. Both applications require a
+working X11 or Wayland session and an OpenGL 3.3 driver.
+
+On a host with a supported NVIDIA GPU and driver, run the headless simulation,
+cloud and device-view checks with:
 
 ```bash
 ./run-waterfall.sh ./build-cuda-container/build/waterfall_cuda_check
@@ -68,3 +76,17 @@ it with:
 ```bash
 ./build/waterfall_baseline 300
 ```
+
+Sprint 8 measurements on the development host (Intel Core i7-6700 and
+GeForce GTX 1070, 8 GiB):
+
+- The 300-step Eigen baseline took 9.486 seconds and peaked at 14,508 KiB of
+  host resident memory.
+- The complete CUDA checker, including its 50-step coupling scenario, took
+  1.857 seconds, peaked at 151,312 KiB of host resident memory, and used up to
+  102 MiB of GPU memory for the checker process.
+
+These are different workloads and are not a CPU/GPU speed comparison. The CUDA
+memory figure is the validated checker workload, not a measured capacity
+limit for the full interactive simulation. Live rendering and CUDA/OpenGL
+fallback performance have not yet been measured.

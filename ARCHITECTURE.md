@@ -572,9 +572,12 @@ architectures are `sm_60` and `sm_61`. A toolkit that cannot generate them is
 rejected instead of silently producing a binary that cannot run on the intended
 Pascal GPU.
 
-Sprint 3 provides a stub CUDA backend. `available()` returns false and the
-application shows an unavailable-backend message rather than stepping empty
-data. The stub is replaced in later simulation sprints.
+The CUDA backend implements the full inlet, water, spray and cloud simulation.
+`waterfall_cuda_check` validates deterministic CPU/CUDA scenarios, including
+50-step spray/cloud coupling and device render-view packing. The interactive
+CUDA application selects a CUDA device associated with its OpenGL context when
+possible, uses registered-buffer transfers for particle views, and falls back
+to host-staged views when interop is unavailable or a transfer fails.
 
 The CPU and CUDA common libraries are compiled separately because the
 low-level context and buffer code has different CUDA compile definitions in each
@@ -633,16 +636,34 @@ frame-for-frame oracle for CUDA.
 
 ### CPU performance and memory
 
-- The CPU backend is **single-threaded**. Eigen speeds up vector math and
-  sparse solves but does not parallelize the whole simulation.
-- The default cloud has **512,000 cells**. Sparse matrix construction, CG
-  solves, trilinear sampling and per-frame CPU-to-OpenGL uploads can be
-  expensive.
+- The CPU backend uses OpenMP for the SPH density and force passes when it is
+  available; other simulation stages may still dominate runtime. Eigen is used
+  for vector math and sparse pressure solves.
+- The default cloud has **25,600 cells** (40x40x16). Sparse matrix
+  construction, CG solves, trilinear sampling and per-frame CPU-to-OpenGL
+  uploads can be expensive.
 - The SPH spatial hash is **rebuilt every step**. This avoids quadratic
   all-pairs work but still allocates buckets and revisits local candidates.
 - Large default particle counts can make CPU stepping unsuitable for
   interactive frame rates. Lower `maxParticles` and grid dimensions for
   CPU-only runs.
+
+### Sprint 8 measurements
+
+Measurements on an Intel Core i7-6700 and an NVIDIA GeForce GTX 1070 with 8 GiB
+of VRAM (driver 580.196.11):
+
+| Workload | Elapsed time | Peak host RSS | Peak process GPU memory |
+| --- | ---: | ---: | ---: |
+| Eigen baseline, 300 default steps | 9.486 s | 14,508 KiB | — |
+| Full CUDA checker, including 50-step coupling check | 1.857 s | 151,312 KiB | 102 MiB |
+
+These are different workloads and must not be interpreted as a CPU/GPU speed
+comparison. The CUDA checker exercises small deterministic scenarios and the
+50-step coupling case; its memory result is not a full-default-capacity
+measurement. The CUDA allocation limit for a full interactive workload has
+not been established by a capacity sweep. No shared simulation defaults were
+changed, preserving the recorded 300-step regression baseline.
 
 ### Configuration and solver limits
 
