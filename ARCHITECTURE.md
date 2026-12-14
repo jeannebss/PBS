@@ -37,8 +37,9 @@ Sprint 1 replaces the previous embedded viewer with a direct GLFW/OpenGL 3.3
 application. The window and ImGui controls own the frame loop, while the
 Eigen-backed simulation packs particle positions into `xyz` float arrays
 before upload. The CPU application now renders the shared finite scene mesh
-with a perspective orbit camera. CUDA retains its existing projected 2D scene
-path and analytic scene approximation until Sprint 14.
+with a perspective orbit camera, water and spray sphere impostors, and
+density-based transparent cloud cells. CUDA retains its existing projected 2D
+scene path and analytic scene approximation until Sprint 14.
 
 ## Sprint 2 implementation audit
 
@@ -405,8 +406,10 @@ sequenceDiagram
 3. `SimulationBackend::step` updates backend state.
 4. `Simulation::view` returns non-owning host or device arrays.
 5. `Renderer` uploads host arrays with OpenGL or synchronously maps and copies
-   device arrays into registered GL buffers, then draws terrain, cloud, water
-   and spray. All views are consumed before another step or reset.
+   device arrays into registered GL buffers. The CPU path draws opaque terrain,
+   water and spray before back-to-front transparent cloud cells; CUDA retains
+   its existing 2D draw order. All views are consumed before another step or
+   reset.
 6. `App::run()` renders ImGui and swaps the GLFW buffers.
 
 **Upload paths**
@@ -477,11 +480,15 @@ standard vectors with Eigen intermediates.
 3D terrain and rock geometry. Water and spray use depth-tested, circular point
 sprites with sphere-style diffuse shading. Their world-space diameters are
 projected to pixels using the current camera depth and framebuffer height, with
-a 2-to-20-pixel clamp; water is blue and spray is cyan. Cloud cells remain
-unshaded points until Sprint 13. Before upload or draw, water and spray view
-lengths are checked against three floats per reported particle, and draw counts
-are bounded by OpenGL's `GLsizei` limit. The CPU rendering path consumes only
-the backend-neutral host `SimulationView`.
+a 2-to-20-pixel clamp; water is blue and spray is cyan. Occupied cloud cells
+are packed with density-derived opacity, sorted back-to-front by camera depth
+and drawn as soft-edged point sprites sized to the grid spacing. They blend
+over opaque terrain, water and spray while depth testing remains enabled and
+depth writes are disabled for the cloud pass. This cell-sprite view is not a
+continuous volumetric reconstruction. Before upload or draw, water and spray
+view lengths are checked against three floats per reported particle, and draw
+counts are bounded by OpenGL's `GLsizei` limit. The CPU rendering path consumes
+only the backend-neutral host `SimulationView`.
 
 ### Graphics/compute boundary
 
@@ -676,7 +683,8 @@ frame-for-frame oracle for CUDA.
   for vector math and sparse pressure solves.
 - The default cloud has **25,600 cells** (40x40x16). Sparse matrix
   construction, CG solves, trilinear sampling and per-frame CPU-to-OpenGL
-  uploads can be expensive.
+  uploads can be expensive. The CPU renderer also packs and sorts occupied
+  cloud cells each frame; its render and upload cost has not yet been measured.
 - The SPH spatial hash is **rebuilt every step**. This avoids quadratic
   all-pairs work but still allocates buckets and revisits local candidates.
 - Large default particle counts can make CPU stepping unsuitable for

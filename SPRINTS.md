@@ -239,13 +239,13 @@ reproduce the documented comparison scenarios.
 
 ## 3D rendering chapters
 
-The current renderer projects `x` and `y` directly into a 2D view. The
-simulation data is 3D, but the terrain is a side profile extruded along `z`,
-and the renderer does not provide a 3D camera or depth-based scene rendering.
-Build the 3D experience in three ordered chapters: establish the shared scene
-first, complete and validate the Eigen-only renderer second, then bring CUDA
-into the same rendering path. This is **seven additional sprints**: two for
-the scene, three for Eigen-only rendering, and two for CUDA.
+The CPU renderer now shows the shared finite scene and water/spray in 3D; Sprint
+13 adds a cell-based cloud view. The CUDA renderer remains on its projected 2D
+path until Sprint 14. The work is organized into three ordered chapters:
+establish the shared scene first, complete and validate the Eigen-only renderer
+second, then bring CUDA into the same rendering path. This is **seven
+additional sprints**: two for the scene, three for Eigen-only rendering, and two
+for CUDA.
 
 ### Chapter 1 — 3D scene foundation (2 sprints)
 
@@ -324,8 +324,7 @@ functional and validated.
 **Acceptance:** The Eigen executable shows the finite scene in perspective,
 supports camera navigation and resizing, and displays terrain depth correctly.
 
-Interactive verification remains outstanding on a display host; the current
-environment has no display server.
+Interactive verification remains outstanding on a display host.
 
 #### Sprint 12 — Render Eigen water and spray in 3D
 
@@ -354,9 +353,9 @@ pending on a display host.
 **Goal:** Integrate the cloud visualization and establish the CPU rendering
 baseline for the CUDA port.
 
-- [ ] Render occupied cloud cells in their 3D grid positions with a
+- [x] Render occupied cloud cells in their 3D grid positions with a
   depth-aware, readable representation.
-- [ ] Handle transparency and draw ordering without obscuring water, spray or
+- [x] Handle transparency and draw ordering without obscuring water, spray or
   scene geometry.
 - [ ] Add or tune only the camera and rendering controls needed to inspect the
   full scene and cloud.

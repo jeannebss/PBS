@@ -145,8 +145,10 @@ uniform vec4 tint;
 uniform bool useLighting;
 uniform float pointScale;
 uniform float particleDiameter;
+layout(location = 2) in float opacity;
 out vec4 vertexTint;
 out float lighting;
+out float cellOpacity;
 void main() {
     gl_Position = viewProjection * vec4(position, 1.0);
     gl_PointSize = particleDiameter > 0.0
@@ -156,15 +158,30 @@ void main() {
     vertexTint = tint;
     lighting = useLighting ? 0.28 + 0.72 *
         max(dot(normalize(normal), normalize(vec3(-0.4, 0.8, 0.5))), 0.0) : 1.0;
+    cellOpacity = opacity;
 }
 )";
     const char* fragmentShader = R"(
 #version 330 core
 uniform bool useParticleShape;
+uniform bool useCloud;
 in vec4 vertexTint;
 in float lighting;
+in float cellOpacity;
 out vec4 outColor;
 void main() {
+    if (useCloud) {
+        vec2 point = gl_PointCoord * 2.0 - 1.0;
+        float radiusSquared = dot(point, point);
+        if (radiusSquared >= 1.0)
+            discard;
+        float edgeFade = 1.0 - smoothstep(0.35, 1.0, radiusSquared);
+        float depthShade = 0.75 + 0.25 *
+            sqrt(max(0.0, 1.0 - radiusSquared));
+        outColor = vec4(vertexTint.rgb * depthShade,
+                        vertexTint.a * cellOpacity * edgeFade);
+        return;
+    }
     if (useParticleShape) {
         vec2 point = gl_PointCoord * 2.0 - 1.0;
         float radiusSquared = dot(point, point);
@@ -257,6 +274,38 @@ void drawArrays(GLuint vao, const CudaGLBuffer& buffer, GLsizei count,
     glDrawArrays(GL_POINTS, 0, count);
 }
 
+#if !WATERFALL_HAS_CUDA
+void drawCloud(GLuint vao, const CudaGLBuffer& buffer, GLsizei count,
+               GLuint program, GLint tintLocation, GLint cloudModeLocation,
+               GLint particleShapeLocation, GLint particleDiameterLocation,
+               float cellDiameter) {
+    if (count == 0)
+        return;
+    glBindVertexArray(vao);
+    glBindBuffer(GL_ARRAY_BUFFER, buffer.handle());
+    glEnableVertexAttribArray(0);
+    glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE,
+                          static_cast<GLsizei>(4 * sizeof(float)), nullptr);
+    glEnableVertexAttribArray(2);
+    glVertexAttribPointer(
+        2, 1, GL_FLOAT, GL_FALSE, static_cast<GLsizei>(4 * sizeof(float)),
+        reinterpret_cast<const void*>(3 * sizeof(float)));
+    glUniform1i(cloudModeLocation, GL_TRUE);
+    glUniform1i(particleShapeLocation, GL_FALSE);
+    glUniform1f(particleDiameterLocation, cellDiameter);
+    glUniform4f(tintLocation, 0.55f, 0.75f, 1.0f, 1.0f);
+    glEnable(GL_BLEND);
+    glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+    glDepthMask(GL_FALSE);
+    glDrawArrays(GL_POINTS, 0, count);
+    glDepthMask(GL_TRUE);
+    glDisable(GL_BLEND);
+    glDisableVertexAttribArray(2);
+    glVertexAttrib1f(2, 1.0f);
+    glUniform1i(cloudModeLocation, GL_FALSE);
+}
+#endif
+
 } // namespace
 
 bool Renderer::initialize(GpuContext& gpuContext, const Params& params,
@@ -272,6 +321,7 @@ bool Renderer::initialize(GpuContext& gpuContext, const Params& params,
     particleShapeLocation = glGetUniformLocation(program, "useParticleShape");
     particleDiameterLocation = glGetUniformLocation(program, "particleDiameter");
 #if !WATERFALL_HAS_CUDA
+    cloudModeLocation = glGetUniformLocation(program, "useCloud");
     viewProjectionLocation = glGetUniformLocation(program, "viewProjection");
     lightingLocation = glGetUniformLocation(program, "useLighting");
     pointScaleLocation = glGetUniformLocation(program, "pointScale");
@@ -291,7 +341,13 @@ bool Renderer::initialize(GpuContext& gpuContext, const Params& params,
     const std::size_t sprayCapacity =
         std::max<std::size_t>(1, params.maxSpray) * 3 * sizeof(float);
     const std::size_t cloudCapacity =
-        initialView.cloudDensity.length * 3 * sizeof(float);
+        initialView.cloudDensity.length *
+#if WATERFALL_HAS_CUDA
+        3
+#else
+        4
+#endif
+        * sizeof(float);
     if (!waterBuffer.create(gpuContext, waterCapacity, error))
         return false;
 
@@ -381,6 +437,55 @@ bool Renderer::upload(const SimulationView& view, std::string& error) {
                                      "Spray", error))
         return false;
 
+#if !WATERFALL_HAS_CUDA
+    struct CloudCell {
+        std::array<float, 4> values;
+        float viewDepth;
+    };
+    std::vector<CloudCell> cloudCells;
+    cloudCells.reserve(view.cloudDensity.length);
+    const float cosPitch = std::cos(camera.pitch);
+    const Vec3f target{camera.target[0], camera.target[1], camera.target[2]};
+    const Vec3f eye{
+        target[0] + camera.distance * cosPitch * std::sin(camera.yaw),
+        target[1] + camera.distance * std::sin(camera.pitch),
+        target[2] + camera.distance * cosPitch * std::cos(camera.yaw)};
+    const Vec3f forward = normalized(subtract(target, eye));
+    if (view.cloudDensity.memorySpace == MemorySpace::Host &&
+        view.cloudDensity.data && view.cloudSpacing > 0.0) {
+        for (int k = 0; k < view.cloudNz; ++k)
+            for (int j = 0; j < view.cloudNy; ++j)
+                for (int i = 0; i < view.cloudNx; ++i) {
+                    const float density = view.cloudDensity.data[
+                        i + view.cloudNx * (j + view.cloudNy * k)];
+                    if (!std::isfinite(density) || density <= 0.0f)
+                        continue;
+                    const float opacity = std::clamp(
+                        1.0f - std::exp(-density *
+                                        static_cast<float>(view.cloudSpacing) *
+                                        0.004f),
+                        0.0f, 0.45f);
+                    if (opacity < 0.01f)
+                        continue;
+                    const Vec3f position{
+                        (i + 0.5f) * static_cast<float>(view.cloudSpacing),
+                        (j + 0.5f) * static_cast<float>(view.cloudSpacing),
+                        (k + 0.5f) * static_cast<float>(view.cloudSpacing)};
+                    cloudCells.push_back(
+                        {{position[0], position[1], position[2], opacity},
+                         dot(subtract(position, eye), forward)});
+                }
+    }
+    std::sort(cloudCells.begin(), cloudCells.end(),
+              [](const CloudCell& a, const CloudCell& b) {
+                  return a.viewDepth > b.viewDepth;
+              });
+    cloudPositions.clear();
+    cloudPositions.reserve(cloudCells.size() * 4);
+    for (const CloudCell& cell : cloudCells)
+        cloudPositions.insert(cloudPositions.end(), cell.values.begin(),
+                              cell.values.end());
+#else
     cloudPositions.clear();
     cloudPositions.reserve(view.cloudDensity.length * 3);
     if (view.cloudDensity.memorySpace == MemorySpace::Host &&
@@ -398,6 +503,7 @@ bool Renderer::upload(const SimulationView& view, std::string& error) {
                              (k + 0.5f) * static_cast<float>(view.cloudSpacing)});
                 }
     }
+#endif
 
     if (!waterBuffer.upload(view.waterPositions, error) ||
         !sprayBuffer.upload(view.sprayPositions, error))
@@ -420,6 +526,7 @@ void Renderer::draw(const SimulationView& view, int framebufferWidth,
     glEnable(GL_PROGRAM_POINT_SIZE);
     glUseProgram(program);
 #if !WATERFALL_HAS_CUDA
+    glUniform1i(cloudModeLocation, GL_FALSE);
     const Matrix4 viewProjection = multiply(
         perspective(static_cast<float>(framebufferWidth) /
                     static_cast<float>(framebufferHeight)),
@@ -468,6 +575,19 @@ void Renderer::draw(const SimulationView& view, int framebufferWidth,
     glDrawArrays(GL_LINES, 4, 2);
 #endif
 
+#if !WATERFALL_HAS_CUDA
+    drawArrays(vao, sprayBuffer, static_cast<GLsizei>(view.sprayCount), program,
+               tintLocation, particleShapeLocation, particleDiameterLocation,
+               0.45f, 0.88f, 1.0f, 0.014f);
+    drawArrays(vao, waterBuffer, static_cast<GLsizei>(view.waterCount), program,
+               tintLocation, particleShapeLocation, particleDiameterLocation,
+               0.06f, 0.38f, 1.0f, 0.038f);
+    drawCloud(vao, cloudBuffer,
+              static_cast<GLsizei>(cloudPositions.size() / 4), program,
+              tintLocation, cloudModeLocation, particleShapeLocation,
+              particleDiameterLocation,
+              static_cast<float>(view.cloudSpacing) * 1.2f);
+#else
     drawArrays(vao, cloudBuffer,
                static_cast<GLsizei>(cloudPositions.size() / 3), program,
                tintLocation, particleShapeLocation, particleDiameterLocation,
@@ -478,6 +598,7 @@ void Renderer::draw(const SimulationView& view, int framebufferWidth,
     drawArrays(vao, waterBuffer, static_cast<GLsizei>(view.waterCount), program,
                tintLocation, particleShapeLocation, particleDiameterLocation,
                0.06f, 0.38f, 1.0f, 0.038f);
+#endif
 }
 
 bool Renderer::shutdown(std::string& error) {

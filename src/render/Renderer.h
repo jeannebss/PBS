@@ -45,6 +45,7 @@ private:
     int tintLocation = -1;
     int particleShapeLocation = -1;
     int particleDiameterLocation = -1;
+    int cloudModeLocation = -1;
     int viewProjectionLocation = -1;
     int lightingLocation = -1;
     int pointScaleLocation = -1;
