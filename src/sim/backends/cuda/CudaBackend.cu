@@ -3,7 +3,7 @@
 #include "sim/SceneGeometry.h"
 
 #include <cuda_runtime.h>
-#include <cub/device/device_reduce.cuh>
+#include <cub/device/device_radix_sort.cuh>
 #include <cub/device/device_select.cuh>
 
 #include <algorithm>
@@ -414,6 +414,28 @@ __global__ void integrateAndCollide(Particle* particles, int count,
     }
 }
 
+// Basin capacity: sort keys are the height of basin particles (x past the
+// cliff edge) and +infinity elsewhere, so a stable ascending sort lists the
+// lowest basin particles first, ties in index order.
+__global__ void makeBasinSortKeys(const Particle* particles, int count,
+                                  float cliffEdgeX, float* keys,
+                                  int* indices) {
+    const int i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i >= count)
+        return;
+    keys[i] = particles[i].x > cliffEdgeX ? particles[i].y
+                                          : __int_as_float(0x7f800000);
+    indices[i] = i;
+}
+
+__global__ void markLowestBasinParticles(const float* sortedKeys,
+                                         const int* sortedIndices,
+                                         int excess, unsigned char* keep) {
+    const int i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i < excess && sortedKeys[i] < __int_as_float(0x7f800000))
+        keep[sortedIndices[i]] = 0;
+}
+
 __global__ void markSprayCandidates(const Particle* particles, int count,
                                    unsigned char* flags,
                                    DeviceParams params) {
@@ -721,18 +743,12 @@ __global__ void buildCloudPressureRhs(const double* divergence,
                params.cloudGridSpacing / params.cloudDt) * divergence[i];
 }
 
-__global__ void applyCloudPressureMatrix(const double* pressure,
+__device__ double cloudPressureMatrixRow(const double* pressure,
                                          const double* diagonal,
-                                         const unsigned char* solids,
-                                         double* result, int count,
-                                         DeviceParams params) {
-    const int i = blockIdx.x * blockDim.x + threadIdx.x;
-    if (i >= count)
-        return;
-    if (solids[i]) {
-        result[i] = 0.0;
-        return;
-    }
+                                         const unsigned char* solids, int i,
+                                         const DeviceParams& params) {
+    if (solids[i])
+        return 0.0;
     const int x = i % params.cloudNx;
     const int y = (i / params.cloudNx) % params.cloudNy;
     const int z = i / (params.cloudNx * params.cloudNy);
@@ -749,59 +765,176 @@ __global__ void applyCloudPressureMatrix(const double* pressure,
         value -= pressure[cloudCellIndex(x, y, z - 1, params)];
     if (cloudCellType(x, y, z + 1, solids, params) == 0)
         value -= pressure[cloudCellIndex(x, y, z + 1, params)];
-    result[i] = value;
+    return value;
 }
 
-__global__ void initializeCloudResidual(const double* rhs,
-                                        const double* matrixProduct,
-                                        const unsigned char* solids,
-                                        double* residual, int count) {
-    const int i = blockIdx.x * blockDim.x + threadIdx.x;
-    if (i < count)
-        residual[i] = solids[i] ? 0.0 : rhs[i] - matrixProduct[i];
-}
-
-__global__ void applyCloudPreconditioner(const double* residual,
+__global__ void applyCloudPressureMatrix(const double* pressure,
                                          const double* diagonal,
                                          const unsigned char* solids,
-                                         double* preconditioned, int count) {
+                                         double* result, int count,
+                                         DeviceParams params) {
     const int i = blockIdx.x * blockDim.x + threadIdx.x;
     if (i < count)
-        preconditioned[i] = solids[i] ? 0.0 : residual[i] / diagonal[i];
+        result[i] = cloudPressureMatrixRow(pressure, diagonal, solids, i, params);
 }
 
-__global__ void initializeCloudDirection(const double* preconditioned,
-                                         double* direction, int count) {
-    const int i = blockIdx.x * blockDim.x + threadIdx.x;
-    if (i < count)
-        direction[i] = preconditioned[i];
+// --- Conjugate-gradient pressure solve with device-resident scalars ---
+//
+// Dot products are reduced in two deterministic passes: each kernel that
+// produces the vectors also writes one partial sum per block (fixed tree order),
+// and finalizeCloudDots adds the per-block partials in a fixed order. Scalars
+// (dot products, solver status) stay in device memory; the host only reads them
+// at periodic convergence checks.
+
+constexpr int kCloudRhsDotSlot = 0;
+constexpr int kCloudResidualDotSlot = 1;
+constexpr int kCloudPreconditionedDotSlotA = 2;
+constexpr int kCloudPreconditionedDotSlotB = 3;
+constexpr int kCloudDenominatorSlot = 4;
+constexpr int kCloudStatusSlot = 5; // 0 = ok, 1 = non-positive direction
+constexpr int kCloudScalarCount = 6;
+constexpr int kCloudFinalizeThreads = 256;
+
+// Sums `value` over the block (blockDim.x == kBlockSize) in a fixed order.
+// Every thread of the block must call it. The result is valid in thread 0.
+__device__ double blockSum(double value) {
+    __shared__ double values[kBlockSize];
+    values[threadIdx.x] = value;
+    __syncthreads();
+    for (int stride = kBlockSize / 2; stride > 0; stride /= 2) {
+        if (threadIdx.x < stride)
+            values[threadIdx.x] += values[threadIdx.x + stride];
+        __syncthreads();
+    }
+    const double total = values[0];
+    __syncthreads();
+    return total;
 }
 
-__global__ void updateCloudSolutionAndResidual(double* pressure,
-                                               double* residual,
-                                               const double* direction,
-                                               const double* matrixProduct,
-                                               double alpha, int count) {
-    const int i = blockIdx.x * blockDim.x + threadIdx.x;
-    if (i < count) {
-        pressure[i] += alpha * direction[i];
-        residual[i] -= alpha * matrixProduct[i];
+// partials is laid out as [dot][block]. Writes dot d to scalars[slots[d]].
+__global__ void finalizeCloudDots(const double* partials, int blockCount,
+                                  int dotCount, double* scalars,
+                                  int slot0, int slot1, int slot2) {
+    __shared__ double values[kCloudFinalizeThreads];
+    const int slots[3] = {slot0, slot1, slot2};
+    for (int dot = 0; dot < dotCount; ++dot) {
+        double sum = 0.0;
+        for (int block = threadIdx.x; block < blockCount;
+             block += kCloudFinalizeThreads)
+            sum += partials[dot * blockCount + block];
+        values[threadIdx.x] = sum;
+        __syncthreads();
+        for (int stride = kCloudFinalizeThreads / 2; stride > 0; stride /= 2) {
+            if (threadIdx.x < stride)
+                values[threadIdx.x] += values[threadIdx.x + stride];
+            __syncthreads();
+        }
+        if (threadIdx.x == 0)
+            scalars[slots[dot]] = values[0];
+        __syncthreads();
     }
 }
 
-__global__ void updateCloudDirection(double* direction,
-                                     const double* preconditioned,
-                                     double beta, int count) {
+// r = rhs - A x, z = M^-1 r, p = z; partial sums of rhs.rhs, r.r and r.z.
+__global__ void initializeCloudSolve(const double* rhs,
+                                     const double* matrixProduct,
+                                     const double* diagonal,
+                                     const unsigned char* solids,
+                                     double* residual, double* preconditioned,
+                                     double* direction, double* partials,
+                                     double* scalars, int count) {
     const int i = blockIdx.x * blockDim.x + threadIdx.x;
-    if (i < count)
-        direction[i] = preconditioned[i] + beta * direction[i];
+    double rhsValue = 0.0;
+    double residualValue = 0.0;
+    double preconditionedValue = 0.0;
+    if (i < count) {
+        const bool solid = solids[i] != 0;
+        rhsValue = rhs[i];
+        residualValue = solid ? 0.0 : rhs[i] - matrixProduct[i];
+        preconditionedValue = solid ? 0.0 : residualValue / diagonal[i];
+        residual[i] = residualValue;
+        preconditioned[i] = preconditionedValue;
+        direction[i] = preconditionedValue;
+    }
+    const double rhsDot = blockSum(rhsValue * rhsValue);
+    const double residualDot = blockSum(residualValue * residualValue);
+    const double preconditionedDot =
+        blockSum(residualValue * preconditionedValue);
+    if (threadIdx.x == 0) {
+        partials[blockIdx.x] = rhsDot;
+        partials[gridDim.x + blockIdx.x] = residualDot;
+        partials[2 * gridDim.x + blockIdx.x] = preconditionedDot;
+        if (blockIdx.x == 0)
+            scalars[kCloudStatusSlot] = 0.0;
+    }
 }
 
-__global__ void makeCloudDotProducts(const double* a, const double* b,
-                                     double* products, int count) {
+// Ap = A p, with partial sums of p.Ap.
+__global__ void applyCloudMatrixToDirection(const double* direction,
+                                            const double* diagonal,
+                                            const unsigned char* solids,
+                                            double* matrixProduct,
+                                            double* partials, int count,
+                                            DeviceParams params) {
     const int i = blockIdx.x * blockDim.x + threadIdx.x;
-    if (i < count)
-        products[i] = a[i] * b[i];
+    double product = 0.0;
+    if (i < count) {
+        const double value =
+            cloudPressureMatrixRow(direction, diagonal, solids, i, params);
+        matrixProduct[i] = value;
+        product = direction[i] * value;
+    }
+    const double sum = blockSum(product);
+    if (threadIdx.x == 0)
+        partials[blockIdx.x] = sum;
+}
+
+// alpha = (r.z) / (p.Ap); x += alpha p; r -= alpha Ap; z = M^-1 r;
+// partial sums of r.r and r.z for the convergence test and the next beta.
+__global__ void updateCloudSolve(double* pressure, double* residual,
+                                 double* preconditioned,
+                                 const double* direction,
+                                 const double* matrixProduct,
+                                 const double* diagonal,
+                                 const unsigned char* solids,
+                                 double* scalars, int preconditionedSlot,
+                                 double* partials, int count) {
+    const int i = blockIdx.x * blockDim.x + threadIdx.x;
+    const double preconditionedDot = scalars[preconditionedSlot];
+    const double denominator = scalars[kCloudDenominatorSlot];
+    const bool valid = denominator > 0.0 && isfinite(preconditionedDot);
+    const double alpha = valid ? preconditionedDot / denominator : 0.0;
+    double residualValue = 0.0;
+    double preconditionedValue = 0.0;
+    if (i < count) {
+        pressure[i] += alpha * direction[i];
+        residualValue = residual[i] - alpha * matrixProduct[i];
+        preconditionedValue = solids[i] ? 0.0 : residualValue / diagonal[i];
+        residual[i] = residualValue;
+        preconditioned[i] = preconditionedValue;
+    }
+    const double residualDot = blockSum(residualValue * residualValue);
+    const double nextPreconditionedDot =
+        blockSum(residualValue * preconditionedValue);
+    if (threadIdx.x == 0) {
+        partials[blockIdx.x] = residualDot;
+        partials[gridDim.x + blockIdx.x] = nextPreconditionedDot;
+        if (blockIdx.x == 0 && !valid)
+            scalars[kCloudStatusSlot] = 1.0;
+    }
+}
+
+// p = z + beta p with beta = (r.z)_new / (r.z)_old.
+__global__ void updateCloudDirection(double* direction,
+                                     const double* preconditioned,
+                                     const double* scalars, int nextSlot,
+                                     int previousSlot, int count) {
+    const int i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i >= count)
+        return;
+    const double previous = scalars[previousSlot];
+    const double beta = previous != 0.0 ? scalars[nextSlot] / previous : 0.0;
+    direction[i] = preconditioned[i] + beta * direction[i];
 }
 
 __global__ void subtractCloudPressureGradient(double* velocity,
@@ -1167,12 +1300,18 @@ struct CudaBackend::Impl {
     double* cloudDirection = nullptr;
     double* cloudMatrixProduct = nullptr;
     double* cloudPreconditioned = nullptr;
-    double* cloudDotProducts = nullptr;
-    double* cloudReductionResult = nullptr;
+    double* cloudPartials = nullptr;
+    double* cloudScalars = nullptr;
     float* cloudVelocityView = nullptr;
     int* cellHeads = nullptr;
     int* nextParticle = nullptr;
     unsigned char* keepFlags = nullptr;
+    float* basinKeys = nullptr;
+    float* basinKeysSorted = nullptr;
+    int* basinIndices = nullptr;
+    int* basinIndicesSorted = nullptr;
+    void* basinSortStorage = nullptr;
+    std::size_t basinSortStorageBytes = 0;
     unsigned char* sprayKeepFlags = nullptr;
     unsigned int* maximumSpeedBits = nullptr;
     int* selectedCount = nullptr;
@@ -1180,8 +1319,6 @@ struct CudaBackend::Impl {
     std::size_t selectStorageBytes = 0;
     void* spraySelectStorage = nullptr;
     std::size_t spraySelectStorageBytes = 0;
-    void* cloudReductionStorage = nullptr;
-    std::size_t cloudReductionStorageBytes = 0;
     std::size_t capacity = 0;
     int count = 0;
     int sprayCapacity = 0;
@@ -1246,19 +1383,23 @@ struct CudaBackend::Impl {
     }
 
     void releaseState() {
-        if (cloudReductionStorage) cudaFree(cloudReductionStorage);
         if (spraySelectStorage) cudaFree(spraySelectStorage);
         if (selectStorage) cudaFree(selectStorage);
         if (selectedCount) cudaFree(selectedCount);
         if (maximumSpeedBits) cudaFree(maximumSpeedBits);
         if (sprayKeepFlags) cudaFree(sprayKeepFlags);
+        if (basinSortStorage) cudaFree(basinSortStorage);
+        if (basinIndicesSorted) cudaFree(basinIndicesSorted);
+        if (basinIndices) cudaFree(basinIndices);
+        if (basinKeysSorted) cudaFree(basinKeysSorted);
+        if (basinKeys) cudaFree(basinKeys);
         if (keepFlags) cudaFree(keepFlags);
         if (nextParticle) cudaFree(nextParticle);
         if (cellHeads) cudaFree(cellHeads);
         if (cloudCells) cudaFree(cloudCells);
         if (cloudVelocityView) cudaFree(cloudVelocityView);
-        if (cloudReductionResult) cudaFree(cloudReductionResult);
-        if (cloudDotProducts) cudaFree(cloudDotProducts);
+        if (cloudScalars) cudaFree(cloudScalars);
+        if (cloudPartials) cudaFree(cloudPartials);
         if (cloudPreconditioned) cudaFree(cloudPreconditioned);
         if (cloudMatrixProduct) cudaFree(cloudMatrixProduct);
         if (cloudDirection) cudaFree(cloudDirection);
@@ -1283,13 +1424,18 @@ struct CudaBackend::Impl {
         if (sprayPositionView) cudaFree(sprayPositionView);
         if (waterVelocityView) cudaFree(waterVelocityView);
         if (waterPositionView) cudaFree(waterPositionView);
-        cloudReductionStorage = nullptr;
         spraySelectStorage = nullptr;
         selectStorage = nullptr;
         selectedCount = nullptr;
         maximumSpeedBits = nullptr;
         sprayKeepFlags = nullptr;
         keepFlags = nullptr;
+        basinKeys = nullptr;
+        basinKeysSorted = nullptr;
+        basinIndices = nullptr;
+        basinIndicesSorted = nullptr;
+        basinSortStorage = nullptr;
+        basinSortStorageBytes = 0;
         nextParticle = nullptr;
         cellHeads = nullptr;
         cloudCells = nullptr;
@@ -1310,8 +1456,8 @@ struct CudaBackend::Impl {
         cloudDirection = nullptr;
         cloudMatrixProduct = nullptr;
         cloudPreconditioned = nullptr;
-        cloudDotProducts = nullptr;
-        cloudReductionResult = nullptr;
+        cloudPartials = nullptr;
+        cloudScalars = nullptr;
         cloudVelocityView = nullptr;
         compactedSprays = nullptr;
         sprays = nullptr;
@@ -1327,7 +1473,6 @@ struct CudaBackend::Impl {
         cloudCellCount = 0;
         selectStorageBytes = 0;
         spraySelectStorageBytes = 0;
-        cloudReductionStorageBytes = 0;
         cloudFaceXCount = 0;
         cloudFaceYCount = 0;
         cloudFaceZCount = 0;
@@ -1446,6 +1591,21 @@ struct CudaBackend::Impl {
                   "allocate CUDA SPH links");
         checkCuda(cudaMalloc(&keepFlags, capacity * sizeof(unsigned char)),
                   "allocate CUDA particle flags");
+        checkCuda(cudaMalloc(&basinKeys, capacity * sizeof(float)),
+                  "allocate CUDA basin sort keys");
+        checkCuda(cudaMalloc(&basinKeysSorted, capacity * sizeof(float)),
+                  "allocate CUDA sorted basin keys");
+        checkCuda(cudaMalloc(&basinIndices, capacity * sizeof(int)),
+                  "allocate CUDA basin sort indices");
+        checkCuda(cudaMalloc(&basinIndicesSorted, capacity * sizeof(int)),
+                  "allocate CUDA sorted basin indices");
+        checkCuda(cub::DeviceRadixSort::SortPairs(
+                      nullptr, basinSortStorageBytes, basinKeys,
+                      basinKeysSorted, basinIndices, basinIndicesSorted,
+                      static_cast<int>(capacity)),
+                  "size CUDA basin sort storage");
+        checkCuda(cudaMalloc(&basinSortStorage, basinSortStorageBytes),
+                  "allocate CUDA basin sort storage");
         checkCuda(cudaMalloc(&sprays,
                              static_cast<std::size_t>(sprayCapacity) *
                                  sizeof(SprayParticle)),
@@ -1519,11 +1679,14 @@ struct CudaBackend::Impl {
         checkCuda(cudaMalloc(&cloudPreconditioned,
                              cloudCellCountValue * sizeof(double)),
                   "allocate CUDA cloud pressure preconditioned residual");
-        checkCuda(cudaMalloc(&cloudDotProducts,
-                             cloudCellCountValue * sizeof(double)),
-                  "allocate CUDA cloud pressure dot products");
-        checkCuda(cudaMalloc(&cloudReductionResult, sizeof(double)),
-                  "allocate CUDA cloud pressure reduction result");
+        const std::size_t cloudBlockCount =
+            (cloudCellCountValue + kBlockSize - 1) / kBlockSize;
+        checkCuda(cudaMalloc(&cloudPartials,
+                             3 * cloudBlockCount * sizeof(double)),
+                  "allocate CUDA cloud pressure partial sums");
+        checkCuda(cudaMalloc(&cloudScalars,
+                             kCloudScalarCount * sizeof(double)),
+                  "allocate CUDA cloud pressure solver scalars");
         checkCuda(cudaMalloc(&cloudVelocityView,
                              cloudCellCountValue * 3 * sizeof(float)),
                   "allocate CUDA cell-centered cloud velocity view");
@@ -1552,13 +1715,6 @@ struct CudaBackend::Impl {
         computeCloudPressureDiagonal<<<cloudBlocks, kBlockSize>>>(
             cloudSolids, cloudPressureDiagonal, cloudCellCount, cloudParams);
         checkLaunch("build CUDA cloud pressure diagonal");
-        checkCuda(cub::DeviceReduce::Sum(
-                      nullptr, cloudReductionStorageBytes, cloudDotProducts,
-                      cloudReductionResult, cloudCellCount),
-                  "size CUDA cloud pressure reduction storage");
-        checkCuda(cudaMalloc(&cloudReductionStorage,
-                             cloudReductionStorageBytes),
-                  "allocate CUDA cloud pressure reduction storage");
         checkCuda(cudaMalloc(&maximumSpeedBits, sizeof(unsigned int)),
                   "allocate CUDA speed reduction");
         checkCuda(cudaMalloc(&selectedCount, sizeof(int)),
@@ -1577,26 +1733,13 @@ struct CudaBackend::Impl {
                   "allocate CUDA spray compaction storage");
     }
 
-    double cloudDot(const double* left, const double* right) {
-        const int blocks = (cloudCellCount + kBlockSize - 1) / kBlockSize;
-        makeCloudDotProducts<<<blocks, kBlockSize>>>(
-            left, right, cloudDotProducts, cloudCellCount);
-        checkLaunch("prepare CUDA cloud pressure reduction");
-        checkCuda(cub::DeviceReduce::Sum(
-                      cloudReductionStorage, cloudReductionStorageBytes,
-                      cloudDotProducts, cloudReductionResult, cloudCellCount),
-                  "reduce CUDA cloud pressure dot product");
-        double result = 0.0;
-        checkCuda(cudaMemcpy(&result, cloudReductionResult, sizeof(result),
-                             cudaMemcpyDeviceToHost),
-                  "read CUDA cloud pressure dot product");
-        if (!std::isfinite(result))
-            throw std::runtime_error("CUDA cloud pressure reduction is non-finite");
-        return result;
-    }
-
+    // Preconditioned CG on device-resident scalars. The host reads the
+    // scalars only every kConvergenceCheckInterval iterations, so the solve
+    // can run up to kConvergenceCheckInterval - 1 iterations past the point
+    // where the residual first meets the tolerance.
     void solveCloudPressure(const DeviceParams& deviceParams) {
         constexpr int maximumIterations = 200;
+        constexpr int kConvergenceCheckInterval = 8;
         constexpr double relativeTolerance = 1.0e-5;
         const int blocks = (cloudCellCount + kBlockSize - 1) / kBlockSize;
         computeCloudDivergence<<<blocks, kBlockSize>>>(
@@ -1611,67 +1754,76 @@ struct CudaBackend::Impl {
             cloudPressure, cloudPressureDiagonal, cloudSolids,
             cloudMatrixProduct, cloudCellCount, deviceParams);
         checkLaunch("apply CUDA cloud pressure matrix to warm start");
-        initializeCloudResidual<<<blocks, kBlockSize>>>(
-            cloudPressureRhs, cloudMatrixProduct, cloudSolids,
-            cloudResidual, cloudCellCount);
-        checkLaunch("initialize CUDA cloud pressure residual");
+        initializeCloudSolve<<<blocks, kBlockSize>>>(
+            cloudPressureRhs, cloudMatrixProduct, cloudPressureDiagonal,
+            cloudSolids, cloudResidual, cloudPreconditioned, cloudDirection,
+            cloudPartials, cloudScalars, cloudCellCount);
+        checkLaunch("initialize CUDA cloud pressure solve");
+        int previousSlot = kCloudPreconditionedDotSlotA;
+        int nextSlot = kCloudPreconditionedDotSlotB;
+        finalizeCloudDots<<<1, kCloudFinalizeThreads>>>(
+            cloudPartials, blocks, 3, cloudScalars, kCloudRhsDotSlot,
+            kCloudResidualDotSlot, previousSlot);
+        checkLaunch("reduce CUDA cloud pressure initial dot products");
 
-        const double rhsNorm = std::sqrt(cloudDot(cloudPressureRhs,
-                                                  cloudPressureRhs));
-        double residualNorm = std::sqrt(cloudDot(cloudResidual,
-                                                 cloudResidual));
+        double scalars[kCloudScalarCount] = {};
+        const auto readScalars = [&]() {
+            checkCuda(cudaMemcpy(scalars, cloudScalars, sizeof(scalars),
+                                 cudaMemcpyDeviceToHost),
+                      "read CUDA cloud pressure solver state");
+            if (!std::isfinite(scalars[kCloudRhsDotSlot]) ||
+                !std::isfinite(scalars[kCloudResidualDotSlot]))
+                throw std::runtime_error(
+                    "CUDA cloud pressure reduction is non-finite");
+        };
+        readScalars();
+        const double rhsNorm = std::sqrt(scalars[kCloudRhsDotSlot]);
         const double targetResidual =
             relativeTolerance * std::max(rhsNorm, 1.0e-30);
-        if (residualNorm <= targetResidual)
+        if (std::sqrt(scalars[kCloudResidualDotSlot]) <= targetResidual)
             return;
 
-        applyCloudPreconditioner<<<blocks, kBlockSize>>>(
-            cloudResidual, cloudPressureDiagonal, cloudSolids,
-            cloudPreconditioned, cloudCellCount);
-        checkLaunch("precondition CUDA cloud pressure residual");
-        initializeCloudDirection<<<blocks, kBlockSize>>>(
-            cloudPreconditioned, cloudDirection, cloudCellCount);
-        checkLaunch("initialize CUDA cloud pressure direction");
-        double residualPreconditioned =
-            cloudDot(cloudResidual, cloudPreconditioned);
+        int iteration = 0;
+        while (true) {
+            for (int check = 0; check < kConvergenceCheckInterval &&
+                                iteration < maximumIterations;
+                 ++check, ++iteration) {
+                applyCloudMatrixToDirection<<<blocks, kBlockSize>>>(
+                    cloudDirection, cloudPressureDiagonal, cloudSolids,
+                    cloudMatrixProduct, cloudPartials, cloudCellCount,
+                    deviceParams);
+                checkLaunch("apply CUDA cloud pressure matrix");
+                finalizeCloudDots<<<1, kCloudFinalizeThreads>>>(
+                    cloudPartials, blocks, 1, cloudScalars,
+                    kCloudDenominatorSlot, 0, 0);
+                checkLaunch("reduce CUDA cloud pressure denominator");
+                updateCloudSolve<<<blocks, kBlockSize>>>(
+                    cloudPressure, cloudResidual, cloudPreconditioned,
+                    cloudDirection, cloudMatrixProduct, cloudPressureDiagonal,
+                    cloudSolids, cloudScalars, previousSlot, cloudPartials,
+                    cloudCellCount);
+                checkLaunch("update CUDA cloud pressure solution");
+                finalizeCloudDots<<<1, kCloudFinalizeThreads>>>(
+                    cloudPartials, blocks, 2, cloudScalars,
+                    kCloudResidualDotSlot, nextSlot, 0);
+                checkLaunch("reduce CUDA cloud pressure residual");
+                updateCloudDirection<<<blocks, kBlockSize>>>(
+                    cloudDirection, cloudPreconditioned, cloudScalars,
+                    nextSlot, previousSlot, cloudCellCount);
+                checkLaunch("update CUDA cloud pressure direction");
+                std::swap(previousSlot, nextSlot);
+            }
 
-        for (int iteration = 0; iteration < maximumIterations; ++iteration) {
-            applyCloudPressureMatrix<<<blocks, kBlockSize>>>(
-                cloudDirection, cloudPressureDiagonal, cloudSolids,
-                cloudMatrixProduct, cloudCellCount, deviceParams);
-            checkLaunch("apply CUDA cloud pressure matrix");
-            const double denominator =
-                cloudDot(cloudDirection, cloudMatrixProduct);
-            if (denominator <= 0.0 ||
-                !std::isfinite(residualPreconditioned)) {
+            readScalars();
+            if (scalars[kCloudStatusSlot] != 0.0)
                 throw std::runtime_error(
                     "CUDA cloud pressure CG encountered a non-positive direction");
-            }
-            const double alpha = residualPreconditioned / denominator;
-            updateCloudSolutionAndResidual<<<blocks, kBlockSize>>>(
-                cloudPressure, cloudResidual, cloudDirection,
-                cloudMatrixProduct, alpha, cloudCellCount);
-            checkLaunch("update CUDA cloud pressure solution");
-            residualNorm = std::sqrt(cloudDot(cloudResidual, cloudResidual));
-            if (residualNorm <= targetResidual)
+            if (std::sqrt(scalars[kCloudResidualDotSlot]) <= targetResidual)
                 return;
-
-            applyCloudPreconditioner<<<blocks, kBlockSize>>>(
-                cloudResidual, cloudPressureDiagonal, cloudSolids,
-                cloudPreconditioned, cloudCellCount);
-            checkLaunch("precondition CUDA cloud pressure residual");
-            const double nextResidualPreconditioned =
-                cloudDot(cloudResidual, cloudPreconditioned);
-            const double beta =
-                nextResidualPreconditioned / residualPreconditioned;
-            updateCloudDirection<<<blocks, kBlockSize>>>(
-                cloudDirection, cloudPreconditioned, beta, cloudCellCount);
-            checkLaunch("update CUDA cloud pressure direction");
-            residualPreconditioned = nextResidualPreconditioned;
+            if (iteration >= maximumIterations)
+                throw std::runtime_error(
+                    "CUDA cloud pressure CG did not converge within 200 iterations");
         }
-
-        throw std::runtime_error(
-            "CUDA cloud pressure CG did not converge within 200 iterations");
     }
 
     void advanceCloud(const DeviceParams& deviceParams) {
@@ -1920,24 +2072,28 @@ void CudaBackend::step(const Params& params, const Scene& scene) {
     }
 
     if (impl->count > static_cast<int>(params.maxParticles)) {
-        std::vector<Particle> hostParticles(static_cast<std::size_t>(impl->count));
-        checkCuda(cudaMemcpy(hostParticles.data(), impl->particles,
-                             hostParticles.size() * sizeof(Particle),
-                             cudaMemcpyDeviceToHost),
-                  "read CUDA particles for capacity management");
-        std::vector<std::pair<float, int>> basin;
-        for (int i = 0; i < impl->count; ++i) {
-            if (hostParticles[static_cast<std::size_t>(i)].x > scene.cliffEdgeX())
-                basin.emplace_back(hostParticles[static_cast<std::size_t>(i)].y, i);
-        }
-        std::sort(basin.begin(), basin.end());
-        std::vector<unsigned char> flags(static_cast<std::size_t>(impl->count), 1);
+        // Remove the lowest basin particles above capacity, on the device.
+        const int threads = kBlockSize;
+        const int blocks = (impl->count + threads - 1) / threads;
         const int excess = impl->count - static_cast<int>(params.maxParticles);
-        for (int i = 0; i < std::min(excess, static_cast<int>(basin.size())); ++i)
-            flags[static_cast<std::size_t>(basin[static_cast<std::size_t>(i)].second)] = 0;
-        checkCuda(cudaMemcpy(impl->keepFlags, flags.data(), flags.size(),
-                             cudaMemcpyHostToDevice),
-                  "upload CUDA compaction flags");
+        makeBasinSortKeys<<<blocks, threads>>>(
+            impl->particles, impl->count,
+            static_cast<float>(scene.cliffEdgeX()), impl->basinKeys,
+            impl->basinIndices);
+        checkLaunch("prepare CUDA basin capacity keys");
+        checkCuda(cub::DeviceRadixSort::SortPairs(
+                      impl->basinSortStorage, impl->basinSortStorageBytes,
+                      impl->basinKeys, impl->basinKeysSorted,
+                      impl->basinIndices, impl->basinIndicesSorted,
+                      impl->count),
+                  "sort CUDA basin particles by height");
+        checkCuda(cudaMemset(impl->keepFlags, 1,
+                             static_cast<std::size_t>(impl->count)),
+                  "reset CUDA compaction flags");
+        markLowestBasinParticles<<<(excess + threads - 1) / threads, threads>>>(
+            impl->basinKeysSorted, impl->basinIndicesSorted, excess,
+            impl->keepFlags);
+        checkLaunch("mark CUDA basin particles over capacity");
         checkCuda(cub::DeviceSelect::Flagged(
                       impl->selectStorage, impl->selectStorageBytes,
                       impl->particles, impl->keepFlags, impl->compacted,

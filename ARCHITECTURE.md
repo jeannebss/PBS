@@ -456,7 +456,14 @@ device cloud cells. The cloud solver applies sources, buoyancy, boundary
 conditions, semi-Lagrangian velocity advection, pressure projection and density
 advection/fade. Pressure is warm-started between steps and solved with
 matrix-free Jacobi-preconditioned conjugate gradient, capped at 200 iterations
-with relative residual tolerance `1e-5`. CUDA particle position and velocity
+with relative residual tolerance `1e-5`. The CG scalars (dot products, step
+sizes, status) stay in device memory: dot products are reduced
+deterministically (per-block partial sums written by the kernels that produce
+the vectors, then a fixed-order final sum), and the host reads the solver state
+only every 8 iterations, so a solve may run up to 7 iterations past the first
+iteration that meets the tolerance. When water exceeds `maxParticles`, the
+lowest basin particles are selected on the device with a stable radix sort by
+height (ties in index order, as on the CPU) before compaction. CUDA particle position and velocity
 views can remain device-resident for rendering; cloud density is host-staged
 for occupied-cell selection. If CUDA/OpenGL interop is unavailable, the
 backend provides host-staged particle views as a checked fallback. The
@@ -694,7 +701,9 @@ either make the CPU path unnatural or compromise the CUDA path.
   cell-centered pressure/density. CUDA evaluates the pressure operator
   matrix-free with Jacobi-preconditioned CG; CPU uses Eigen's sparse CG.
   Both warm-start pressure and use a 200-iteration limit and `1e-5` relative
-  residual tolerance, but reduction order and stopping details can differ.
+  residual tolerance, but reduction order and stopping details can differ:
+  CUDA checks convergence every 8 iterations, so it may iterate slightly past
+  the CPU's stopping point.
 - **Floating-point reduction order** differs between CPU and GPU. Small errors
   can amplify in an unstable free-surface simulation.
 
