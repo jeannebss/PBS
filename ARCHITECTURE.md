@@ -528,8 +528,12 @@ particle position buffer:
 The two surfaces differ only in sphere radius, colour and absorption: 4 per
 metre for the blue water and 40 for the paler spray, whose small droplets
 scatter more light. Neither writes depth, so the spray is drawn after the
-water and covers it even where it lies behind; this holds because the spray
-mostly flies in front of the water. The "Water surface" checkbox switches both
+water, and its shading pass reads the water's smoothed depth and thickness
+textures: where the spray lies behind the water's front, it is dimmed by the
+water's Beer-Lambert absorption over the smaller of the depth difference and
+the water's thickness. Spray inside the basin water fades out, while spray in
+front of the water is unchanged. The water's Fresnel reflection is not
+applied to the spray behind it. The "Water surface" checkbox switches both
 back to depth-tested, circular point sprites with sphere-style diffuse shading
 (blue water, cyan spray), which are also the fallback if the surfaces' shaders
 or framebuffers are unavailable. The sprites' world-space diameters are

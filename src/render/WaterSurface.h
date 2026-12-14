@@ -18,9 +18,12 @@ public:
     // opaque scene. view and projection are column-major 4x4
     // matrices. Leaves blending off and depth testing on. Returns false if the
     // surface cannot be drawn, so the caller can draw points instead.
+    // inFront, if given, is a surface drawn earlier in the same frame: where
+    // this surface lies behind its front, it is dimmed by inFront's
+    // absorption over the part of inFront's thickness in front of it.
     bool draw(unsigned int positionBuffer, int count, const float* view,
               const float* projection, int framebufferWidth,
-              int framebufferHeight);
+              int framebufferHeight, const WaterSurface* inFront = nullptr);
     void release();
 
 private:
@@ -40,7 +43,9 @@ private:
     unsigned int shadeProgram = 0;
     unsigned int vao = 0;
     float radius = 0.0f;
+    float absorption = 0.0f;
     int width = 0;
     int height = 0;
     bool ready = false;
+    bool drawn = false; // the textures hold the surface of the last draw
 };

@@ -485,6 +485,26 @@ sprite radius (0.7 cm) the spray was barely visible, so it uses 2 cm. The
 spray surface adds about 0.2 ms per frame in the overview and up to 1.35 ms
 in spray close-ups.
 
+#### Sprint 20 — Spray behind the water
+
+**Goal:** Stop drawing the spray on top of the water where it lies inside or
+behind it.
+
+- [x] Pass the water surface to the spray surface's draw, and dim the spray
+  where it lies behind the water's front by the water's absorption over the
+  smaller of the depth difference and the water's thickness.
+- [ ] Check the spray in the basin and behind the falling water
+  interactively in both executables.
+
+**Acceptance:** Spray inside the basin water fades out, spray in front of the
+water is unchanged, and the frame cost does not change.
+
+Notes: in an offscreen CUDA render after 6000 steps, the dimming changed 1-6%
+of the pixels, mostly spray inside the basin water and near the rock, and the
+frame cost stayed at 0.8, 2.1 and 3.1 ms in the fall, basin and impact views.
+With the water's absorption of 4 per metre, spray 10 cm behind the water's
+front keeps 67% of its contribution and spray 50 cm behind keeps 14%.
+
 #### Sprint 21 — Video recording
 
 **Goal:** Record the simulation to a video file, frame by frame.

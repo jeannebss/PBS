@@ -463,8 +463,8 @@ void Renderer::draw(const SimulationView& view, int framebufferWidth,
     glUniform4f(tintLocation, 0.25f, 0.55f, 1.00f, 1.0f);
     glDrawArrays(GL_LINES, 4, 2);
 
-    // Both surfaces are translucent and write no depth, so the spray, which
-    // mostly flies in front of the water, is drawn last.
+    // Both surfaces are translucent and write no depth. The spray is drawn
+    // last and dimmed where it lies behind the water's front.
     const bool waterDrawn =
         waterSurfaceEnabled &&
         waterSurface.draw(waterBuffer.handle(),
@@ -476,7 +476,7 @@ void Renderer::draw(const SimulationView& view, int framebufferWidth,
         spraySurface.draw(sprayBuffer.handle(),
                           static_cast<GLsizei>(view.sprayCount),
                           viewTransform.data(), projection.data(),
-                          framebufferWidth, framebufferHeight);
+                          framebufferWidth, framebufferHeight, &waterSurface);
     glUseProgram(program);
     if (!sprayDrawn)
         drawArrays(vao, sprayBuffer, static_cast<GLsizei>(view.sprayCount),

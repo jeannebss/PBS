@@ -109,11 +109,16 @@ void main() {
 
 // Rebuilds view-space positions and normals from the smoothed depth and
 // shades them. The output is premultiplied: the background keeps the share
-// (1 - fresnel) * (1 - opacity), where opacity follows Beer-Lambert.
+// (1 - fresnel) * (1 - opacity), where opacity follows Beer-Lambert. Behind
+// the front of the surface in front, the output is dimmed by Beer-Lambert
+// over the part of that surface's thickness in front of this one.
 const char* kShadeFragment = R"(
 #version 330 core
 uniform sampler2D depthTexture;
 uniform sampler2D thicknessTexture;
+uniform sampler2D inFrontDepthTexture;
+uniform sampler2D inFrontThicknessTexture;
+uniform float inFrontAbsorption; // 0 when there is no surface in front
 uniform mat4 view;
 uniform mat4 projection;
 uniform vec3 waterColor;
@@ -169,6 +174,13 @@ void main() {
     color = vec4((1.0 - fresnel) * opacity * diffuse * waterColor +
                      fresnel * kSkyColor + 0.6 * specular,
                  1.0 - (1.0 - fresnel) * (1.0 - opacity));
+    if (inFrontAbsorption > 0.0) {
+        float frontDepth = texelFetch(inFrontDepthTexture, pixel, 0).r;
+        if (frontDepth > 0.0 && depth > frontDepth)
+            color *= exp(-inFrontAbsorption *
+                         min(depth - frontDepth,
+                             texelFetch(inFrontThicknessTexture, pixel, 0).r));
+    }
     vec4 clip = projection * vec4(position, 1.0);
     gl_FragDepth = 0.5 * clip.z / clip.w + 0.5;
 }
@@ -179,6 +191,7 @@ void main() {
 bool WaterSurface::initialize(float sphereRadius, const float* color,
                               float absorption) {
     radius = sphereRadius;
+    this->absorption = absorption;
     sphereProgram = createShaderProgram(kSphereVertex, kSphereFragment);
     blurProgram = createShaderProgram(kScreenVertex, kBlurFragment);
     shadeProgram = createShaderProgram(kScreenVertex, kShadeFragment);
@@ -186,6 +199,9 @@ bool WaterSurface::initialize(float sphereRadius, const float* color,
         return false;
     glUseProgram(shadeProgram);
     glUniform1i(glGetUniformLocation(shadeProgram, "thicknessTexture"), 1);
+    glUniform1i(glGetUniformLocation(shadeProgram, "inFrontDepthTexture"), 2);
+    glUniform1i(
+        glGetUniformLocation(shadeProgram, "inFrontThicknessTexture"), 3);
     glUniform3fv(glGetUniformLocation(shadeProgram, "waterColor"), 1, color);
     glUniform1f(glGetUniformLocation(shadeProgram, "absorption"), absorption);
     glUseProgram(0);
@@ -246,7 +262,9 @@ bool WaterSurface::resize(int newWidth, int newHeight) {
 
 bool WaterSurface::draw(unsigned int positionBuffer, int count,
                         const float* view, const float* projection,
-                        int framebufferWidth, int framebufferHeight) {
+                        int framebufferWidth, int framebufferHeight,
+                        const WaterSurface* inFront) {
+    drawn = false;
     GLint outputFramebuffer = 0;
     glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING, &outputFramebuffer);
     const bool drawable = ready && resize(framebufferWidth, framebufferHeight);
@@ -311,7 +329,8 @@ bool WaterSurface::draw(unsigned int positionBuffer, int count,
 
     // 4. Shade into the caller's framebuffer, depth-tested against the opaque
     //    scene. The water does not write depth: it is translucent, and the
-    //    cloud drawn afterwards would otherwise be cut out behind it.
+    //    cloud drawn afterwards would otherwise be cut out behind it. A
+    //    surface in front dims this one through its depth and thickness.
     glBindFramebuffer(GL_FRAMEBUFFER, outputFramebuffer);
     glEnable(GL_DEPTH_TEST);
     glDepthMask(GL_FALSE);
@@ -322,6 +341,15 @@ bool WaterSurface::draw(unsigned int positionBuffer, int count,
                        GL_FALSE, view);
     glUniformMatrix4fv(glGetUniformLocation(shadeProgram, "projection"), 1,
                        GL_FALSE, projection);
+    const bool dimmed = inFront && inFront->drawn;
+    glUniform1f(glGetUniformLocation(shadeProgram, "inFrontAbsorption"),
+                dimmed ? inFront->absorption : 0.0f);
+    if (dimmed) {
+        glActiveTexture(GL_TEXTURE3);
+        glBindTexture(GL_TEXTURE_2D, inFront->thicknessTarget.texture);
+        glActiveTexture(GL_TEXTURE2);
+        glBindTexture(GL_TEXTURE_2D, inFront->depthTarget.texture);
+    }
     glActiveTexture(GL_TEXTURE1);
     glBindTexture(GL_TEXTURE_2D, thicknessTarget.texture);
     glActiveTexture(GL_TEXTURE0);
@@ -329,6 +357,7 @@ bool WaterSurface::draw(unsigned int positionBuffer, int count,
     glDrawArrays(GL_TRIANGLES, 0, 3);
     glDisable(GL_BLEND);
     glDepthMask(GL_TRUE);
+    drawn = true;
     return true;
 }
 
