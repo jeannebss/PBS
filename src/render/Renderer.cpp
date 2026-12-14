@@ -405,11 +405,11 @@ bool Renderer::upload(const SimulationView& view, std::string& error) {
                         i + view.cloudNx * (j + view.cloudNy * k)];
                     if (!std::isfinite(density) || density <= 0.0f)
                         continue;
+                    // Beer-Lambert through one cell of normalised density.
                     const float opacity = std::clamp(
-                        1.0f - std::exp(-density *
-                                        static_cast<float>(view.cloudSpacing) *
-                                        0.004f),
-                        0.0f, 0.45f);
+                        1.0f - std::exp(-cloudExtinction * density *
+                                        static_cast<float>(view.cloudSpacing)),
+                        0.0f, 1.0f);
                     if (opacity < 0.01f)
                         continue;
                     const Vec3f position{
@@ -504,6 +504,10 @@ void Renderer::draw(const SimulationView& view, int framebufferWidth,
 
 void Renderer::setCloudOpacity(float opacity) {
     cloudOpacity = std::clamp(opacity, 0.0f, 1.0f);
+}
+
+void Renderer::setCloudExtinction(float extinction) {
+    cloudExtinction = std::max(extinction, 0.0f);
 }
 
 bool Renderer::shutdown(std::string& error) {

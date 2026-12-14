@@ -98,10 +98,12 @@ void MACGrid::applySources(const Params &P) {
     // Eq. 20. How the spray blends in is still open (docs/TODO.md).
 
     // max rather than =, so cloud that drifted away from the spray is kept.
+    // Capped at 1: density is normalised, so buoyancy and opacity stay bounded.
     for (size_t c = 0; c < m_density.data.size(); ++c) {
       if (m_solid.data[c])
           continue;
-      m_density.data[c] = std::max(m_density.data[c], P.beta * m_sprayCount.data[c]);
+      m_density.data[c] = std::max(
+          m_density.data[c], std::min(1.0, P.beta * m_sprayCount.data[c]));
     }
 
     // Each face takes the mean velocity of the droplets in its two cells.
@@ -130,6 +132,12 @@ void MACGrid::applySources(const Params &P) {
 }
 
 void MACGrid::addForces(const Params &P) {
+    // Air damping: without it buoyancy accelerates the air without bound.
+    const double damping = std::exp(-P.dt * P.cloudDamping);
+    for (int axis = 0; axis < 3; ++axis)
+        for (double &u : velocity(axis).data)
+            u *= damping;
+
     // Stand-in buoyancy until Eqs. 30-31 (docs/TODO.md): dense cloud rises
     forEachFace(1, [&](const Face &face) {
         const double dLow = face.low == CellType::Fluid ? m_density(face.li, face.lj, face.lk) : 0.0;

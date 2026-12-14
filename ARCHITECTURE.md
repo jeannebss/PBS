@@ -501,8 +501,9 @@ memory space of the views they receive. It uses `Scene::renderMesh()` for the
 sprites with sphere-style diffuse shading. Their world-space diameters are
 projected to pixels using the current camera depth and framebuffer height, with
 a 2-to-20-pixel clamp; water is blue and spray is cyan. Occupied cloud cells
-are packed with density-derived opacity, scaled by `Params::cloudOpacity`
-(display only, adjustable with the "Cloud opacity" slider, ignored by both
+are packed with Beer-Lambert opacity `1 - exp(-cloudExtinction * density *
+gridH)`, scaled by `Params::cloudOpacity` (both display only, adjustable with
+the "Cloud extinction" and "Cloud opacity" sliders, ignored by both
 backends), sorted back-to-front by camera depth
 and drawn as soft-edged point sprites sized to the grid spacing. They blend
 over opaque terrain, water and spray while depth testing remains enabled and
@@ -558,6 +559,19 @@ integration/expiration, then cloud update.
 **Cloud.** Staggered MAC face velocities and cell-centered density/pressure
 with an Eigen sparse conjugate-gradient solve. This is a separate CPU
 implementation, not an emulation of the CUDA kernels.
+
+**Cloud model (both backends).** Density is normalised to `[0, 1]`: each step
+raises a cell holding `n` spray droplets to at least `min(1, beta * n)`
+(`beta = 0.1`, so 10 droplets saturate a cell). Every face velocity is then
+damped by `exp(-dt * cloudDamping)` before buoyancy adds
+`dt * cloudBuoyancy * density` to vertical faces (`cloudBuoyancy` is the
+acceleration in m/s^2 at density 1). Density fades by `exp(-dt / cloudLifetime)`
+after advection. The grid is open on its sides and top, so cloud can leave.
+Without the cap and the damping (the earlier `beta = 500`, undamped model),
+buoyancy reached roughly twice gravity, the air accelerated to 10-50 m/s and
+the whole upper grid stayed saturated. With the defaults (`cloudBuoyancy = 4`,
+`cloudDamping = 2`, `cloudLifetime = 3`) a 60 s headless CUDA run keeps the
+visible plume mostly below about 5 m, with band-mean updrafts under 0.5 m/s.
 
 ### CUDA backend (`src/sim/backends/cuda/`)
 

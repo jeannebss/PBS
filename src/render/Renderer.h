@@ -28,6 +28,7 @@ public:
     bool usesDeviceViews() const;
     // Multiplies the opacity of every drawn cloud cell; clamped to [0, 1].
     void setCloudOpacity(float opacity);
+    void setCloudExtinction(float extinction);
     void zoom(float offset);
     void updateCameraInput(GLFWwindow* window, int framebufferHeight,
                            bool captureMouse);
@@ -53,6 +54,7 @@ private:
     int pointScaleLocation = -1;
     float axisLineWidth = 1.0f;
     float cloudOpacity = 1.0f;
+    float cloudExtinction = 6.0f;
     struct Camera {
         // Aims at half the cliff height so the whole fall is in view.
         float target[3] = {

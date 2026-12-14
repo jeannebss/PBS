@@ -59,7 +59,7 @@ struct DeviceParams {
     int cellsX, cellsY, cellsZ;
     int cloudNx, cloudNy, cloudNz, maxSpray;
     double cloudDt, cloudGridSpacing, cloudRhoAir, cloudBeta;
-    double cloudBuoyancy, cloudLifetime;
+    double cloudBuoyancy, cloudDamping, cloudLifetime;
 };
 
 void checkCuda(cudaError_t status, const char* operation) {
@@ -589,7 +589,7 @@ __global__ void applyCloudSources(const CloudCell* sources,
     if (i >= count || solids[i])
         return;
     density[i] = fmax(density[i],
-                      params.cloudBeta * sources[i].sprayCount);
+                      fmin(1.0, params.cloudBeta * sources[i].sprayCount));
 }
 
 __global__ void applySprayFaceSources(double* velocity,
@@ -624,6 +624,13 @@ __global__ void applySprayFaceSources(double* velocity,
     }
     if (neighbors > 0)
         velocity[index] = velocitySum / neighbors;
+}
+
+__global__ void dampCloudVelocity(double* velocity, int count,
+                                  double factor) {
+    const int index = blockIdx.x * blockDim.x + threadIdx.x;
+    if (index < count)
+        velocity[index] *= factor;
 }
 
 __global__ void addCloudBuoyancy(double* velocityY,
@@ -1254,6 +1261,7 @@ DeviceParams makeDeviceParams(const Params& p, int cellsX, int cellsY,
     d.cloudRhoAir = p.rhoAir;
     d.cloudBeta = p.beta;
     d.cloudBuoyancy = p.cloudBuoyancy;
+    d.cloudDamping = p.cloudDamping;
     d.cloudLifetime = p.cloudLifetime;
     return d;
 }
@@ -1493,6 +1501,7 @@ struct CudaBackend::Impl {
             !std::isfinite(p.Cr) || p.Cr < 0.0 ||
             !std::isfinite(p.rhoAir) || p.rhoAir <= 0.0 ||
             !std::isfinite(p.cloudBuoyancy) ||
+            !std::isfinite(p.cloudDamping) || p.cloudDamping < 0.0 ||
             !std::isfinite(p.wallDamping) || p.wallDamping < 0.0 ||
             !std::isfinite(p.cflFactor) || p.cflFactor <= 0.0 ||
             !std::isfinite(p.alphaIso) || !std::isfinite(p.alphaSur) ||
@@ -1849,6 +1858,16 @@ struct CudaBackend::Impl {
             checkLaunch("apply CUDA spray face velocities");
         }
 
+        // Same order as MACGrid::addForces: damp every face, then buoyancy.
+        const double damping =
+            exp(-deviceParams.cloudDt * deviceParams.cloudDamping);
+        for (int axis = 0; axis < 3; ++axis) {
+            const int faceBlocks =
+                (faceCounts[axis] + threads - 1) / threads;
+            dampCloudVelocity<<<faceBlocks, threads>>>(
+                velocities[axis], faceCounts[axis], damping);
+            checkLaunch("damp CUDA cloud velocity");
+        }
         addCloudBuoyancy<<<
             (cloudFaceYCount + threads - 1) / threads, threads>>>(
             cloudVelocityY, cloudSolids, cloudDensity, cloudFaceYCount,
@@ -1996,7 +2015,8 @@ void CudaBackend::step(const Params& params, const Scene& scene) {
         params.rhoAir <= 0.0 || !std::isfinite(params.rhoAir) ||
         params.cloudLifetime <= 0.0 ||
         !std::isfinite(params.cloudLifetime) ||
-        !std::isfinite(params.cloudBuoyancy)) {
+        !std::isfinite(params.cloudBuoyancy) ||
+        !std::isfinite(params.cloudDamping) || params.cloudDamping < 0.0) {
         throw std::invalid_argument("Invalid CUDA spray simulation parameters");
     }
     impl->params = params;

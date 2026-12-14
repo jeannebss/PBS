@@ -408,6 +408,13 @@ interactive CUDA window still needs manual verification on a display host
 (a short launch on the Windows/RTX development host rendered the 3D scene with
 CUDA/OpenGL interop).
 
+Follow-up (both backends): the cloud saturated the top of the grid because
+`beta = 500` made buoyancy exceed gravity with no air damping. Cloud sources
+are now normalised to `[0, 1]`, the air velocity is damped
+(`Params::cloudDamping`), buoyancy is expressed in m/s^2, and the renderer's
+fixed opacity scale became the display-only `Params::cloudExtinction`. The
+300-step baseline cloud total changes as a result.
+
 #### Sprint 15 — Validate and tune CUDA 3D rendering
 
 **Goal:** Confirm rendering parity, fallback behavior and practical

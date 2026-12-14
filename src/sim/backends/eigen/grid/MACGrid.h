@@ -76,7 +76,7 @@ protected:
 
     // ---- Solver steps, called by step() in this order ----
     void applySources(const Params& P);               // step 1 (Eq. 20): cloud and u0 from the spray
-    void addForces(const Params& P);                  // step 2: stand-in buoyancy until Eqs. 30-31
+    void addForces(const Params& P);                  // step 2: air damping, stand-in buoyancy until Eqs. 30-31
     void advectVelocity(double dt);                   // step 3: semi-Lagrangian advection
     void diffuseVelocity(double dt);                  // step 4: viscosity, empty (negligible for air)
     void project(const Params& P);                    // steps 5-6: divergence-free velocity (Eq. 22)

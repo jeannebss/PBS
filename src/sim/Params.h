@@ -44,15 +44,19 @@ struct Params {
     double sprayLifetime = 1.0;
     std::size_t maxSpray = 20000;
 
-    double beta = 500.0;
+    // Cloud density is normalised to [0, 1]: a cell holding n spray droplets
+    // is raised to at least min(1, beta * n), so 1 / beta droplets saturate it.
+    double beta = 0.1;
     int nx = 40;
     int ny = 80;
     int nz = 16;
     double gridH = 0.1;
-    double cloudBuoyancy = 0.002;
+    double cloudBuoyancy = 4.0;  // upward acceleration (m/s^2) at density 1
+    double cloudDamping = 2.0;   // air velocity decay rate (1/s)
     double cloudLifetime = 3.0;
-    // Display only, not used by the backends: multiplies the opacity of the
-    // rendered cloud cells (1 = full density-derived opacity).
+    // Display only, not used by the backends: a cell's opacity is
+    // 1 - exp(-cloudExtinction * density * gridH), times cloudOpacity.
+    double cloudExtinction = 6.0;
     double cloudOpacity = 0.5;
 
     Vec3 gravity{0.0, -9.81, 0.0};
