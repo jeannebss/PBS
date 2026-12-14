@@ -2,6 +2,20 @@
 
 #include "sim/Types.h"
 
+#include <cstdint>
+#include <vector>
+
+struct SceneBounds {
+    Vec3 minimum;
+    Vec3 maximum;
+};
+
+struct SceneMesh {
+    std::vector<Vec3> positions;
+    std::vector<Vec3> normals;
+    std::vector<std::uint32_t> indices;
+};
+
 class Scene {
 public:
     bool insideSolid(const Vec3& x, Vec3& closest, Vec3& normal) const;
@@ -9,4 +23,6 @@ public:
                                 Vec3& closest, Vec3& normal) const;
     double surfaceY(double x) const;
     double cliffEdgeX() const;
+    SceneBounds bounds() const;
+    SceneMesh renderMesh() const;
 };

@@ -1,0 +1,114 @@
+#include "sim/Scene.h"
+
+#include <cmath>
+#include <cstdlib>
+#include <iostream>
+#include <stdexcept>
+
+namespace {
+
+void require(bool condition, const char* message) {
+    if (!condition)
+        throw std::runtime_error(message);
+}
+
+bool finite(const Vec3& value) {
+    return std::isfinite(value.x()) && std::isfinite(value.y()) &&
+           std::isfinite(value.z());
+}
+
+Vec3 cross(const Vec3& a, const Vec3& b) {
+    return {a.y() * b.z() - a.z() * b.y(),
+            a.z() * b.x() - a.x() * b.z(),
+            a.x() * b.y() - a.y() * b.x()};
+}
+
+void checkMesh(const SceneMesh& mesh, const SceneBounds& bounds) {
+    require(!mesh.positions.empty(), "scene mesh has no positions");
+    require(mesh.positions.size() == mesh.normals.size(),
+            "scene position and normal counts differ");
+    require(!mesh.indices.empty() && mesh.indices.size() % 3 == 0,
+            "scene mesh indices are not triangles");
+
+    for (std::size_t i = 0; i < mesh.positions.size(); ++i) {
+        const Vec3& position = mesh.positions[i];
+        const Vec3& normal = mesh.normals[i];
+        require(finite(position) && finite(normal),
+                "scene mesh contains a non-finite value");
+        require(position.x() >= bounds.minimum.x() &&
+                    position.x() <= bounds.maximum.x() &&
+                    position.y() >= bounds.minimum.y() &&
+                    position.y() <= bounds.maximum.y() &&
+                    position.z() >= bounds.minimum.z() &&
+                    position.z() <= bounds.maximum.z(),
+                "scene mesh vertex is outside its bounds");
+        require(std::abs(normal.norm() - 1.0) < 1e-10,
+                "scene mesh normal is not unit length");
+    }
+
+    for (std::size_t i = 0; i < mesh.indices.size(); i += 3) {
+        const std::uint32_t ia = mesh.indices[i];
+        const std::uint32_t ib = mesh.indices[i + 1];
+        const std::uint32_t ic = mesh.indices[i + 2];
+        require(ia < mesh.positions.size() && ib < mesh.positions.size() &&
+                    ic < mesh.positions.size(),
+                "scene mesh index is out of range");
+
+        const Vec3 faceNormal =
+            cross(mesh.positions[ib] - mesh.positions[ia],
+                  mesh.positions[ic] - mesh.positions[ia]);
+        const Vec3 averageNormal =
+            mesh.normals[ia] + mesh.normals[ib] + mesh.normals[ic];
+        require(faceNormal.norm() > 1e-12,
+                "scene mesh contains a degenerate triangle");
+        require(faceNormal.dot(averageNormal) > 0.0,
+                "scene triangle winding disagrees with its normals");
+    }
+}
+
+void checkCollisionQueries(const Scene& scene) {
+    Vec3 closest;
+    Vec3 normal;
+
+    require(scene.surfaceY(0.5) == 3.0 && scene.surfaceY(2.0) == 0.2,
+            "scene surface heights do not match the terrain profile");
+    require(scene.insideSolid({3.5, 0.1, 0.8}, closest, normal),
+            "basin floor collision query missed the solid");
+    require(!scene.insideSolid({3.5, 0.3, 0.8}, closest, normal),
+            "basin air was classified as solid");
+    require(scene.insideSolid({0.5, 2.9, 0.8}, closest, normal),
+            "cliff collision query missed the solid");
+    require(scene.insideSolid({2.2, 0.55, 0.8}, closest, normal),
+            "rock collision query missed the obstacle");
+    require(!scene.insideSolid({2.2, 1.0, 0.8}, closest, normal),
+            "air above the rock was classified as solid");
+    require(scene.segmentIntersectsSolid({3.5, 0.5, 0.8},
+                                         {3.5, 0.1, 0.8}, closest, normal),
+            "segment collision query missed the basin floor");
+}
+
+}  // namespace
+
+int main() {
+    try {
+        const Scene scene;
+        const SceneBounds bounds = scene.bounds();
+        require(bounds.minimum.x() == 0.0 && bounds.minimum.y() == 0.0 &&
+                    bounds.minimum.z() == 0.0 &&
+                    bounds.maximum.x() == 4.0 &&
+                    bounds.maximum.y() == 3.0 &&
+                    bounds.maximum.z() == 1.6,
+                "default scene bounds are incorrect");
+
+        const SceneMesh mesh = scene.renderMesh();
+        checkMesh(mesh, bounds);
+        checkCollisionQueries(scene);
+        std::cout << "scene_vertices=" << mesh.positions.size() << '\n'
+                  << "scene_triangles=" << mesh.indices.size() / 3 << '\n'
+                  << "scene_bounds=0,0,0:4,3,1.6\n";
+        return EXIT_SUCCESS;
+    } catch (const std::exception& error) {
+        std::cerr << "Scene check failed: " << error.what() << '\n';
+        return EXIT_FAILURE;
+    }
+}

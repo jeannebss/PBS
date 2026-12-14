@@ -211,7 +211,7 @@ switch and no `#ifdef` in `app/` or `render/`.
 | Type | Role |
 | --- | --- |
 | `Params` | Plain data: physical constants, SPH kernel coefficients, timestep, capacities, CFL estimate. Usable from host and device code. |
-| `Scene` | Plain data: scene dimensions and analytic geometry parameters. |
+| `Scene` | Backend-neutral bounds, analytic collision queries and finite render-mesh generation. |
 | `SimulationView` | Borrowed, read-only description of positions, velocities, cloud density, counts and grid dimensions. |
 | `FloatArrayView` | One contiguous float array: pointer, **length in floats**, and `MemorySpace`. |
 | `MemorySpace` | `Host` or `ComputeDevice`. |
@@ -220,7 +220,23 @@ switch and no `#ifdef` in `app/` or `render/`.
 > `sim/SimulationBackend.h` and `sim/Types.h` as authoritative for exact
 > parameter lists, and update this section whenever they change.
 
-### 3.4 What an implementation must guarantee
+### 3.4 Scene geometry
+
+The shared scene uses world axes `x` for horizontal flow, `y` for height and
+`z` for depth. `Scene::bounds()` returns the finite render domain
+`[0,4] x [0,3] x [0,1.6]`. `Scene::renderMesh()` returns an owned triangle mesh:
+world-space `positions`, per-vertex `normals`, and 32-bit triangle `indices`.
+The mesh contains the default basin/cliff terrain and the elliptical rock
+obstacle; callers own the returned vectors. The renderer does not consume this
+mesh yet; the current 2D renderer remains unchanged until the Eigen 3D renderer
+chapter.
+
+The terrain profile and rock cross-section correspond to the existing analytic
+CPU collision shapes. At this stage, collision queries remain the prior
+side-profile extrusion and are not clipped to the finite render bounds. Sprint
+10 will update and validate finite CPU collision behavior.
+
+### 3.5 What an implementation must guarantee
 
 1. `view()` reflects the last completed `step` or `reset`. If work is
    asynchronous (CUDA), the backend is responsible for ordering so that the

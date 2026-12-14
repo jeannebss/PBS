@@ -255,21 +255,25 @@ the scene, three for Eigen-only rendering, and two for CUDA.
 explicit, bounded 3D scene representation that can serve simulation and
 rendering.
 
-- [ ] Define shared scene dimensions, bounds, terrain surfaces and obstacle
+- [x] Define shared scene dimensions, bounds, terrain surfaces and obstacle
   geometry without exposing Eigen or CUDA types.
-- [ ] Provide renderable scene geometry (vertices, indices and any required
-  normals) from the shared scene representation rather than hardcoded
-  coordinates in `main.cpp`.
-- [ ] Define how the CPU scene queries and render geometry correspond, and
+- [x] Provide renderable scene geometry (vertices, indices and normals) from
+  the shared scene representation. Keep the current renderer unchanged until
+  the Eigen 3D rendering chapter.
+- [x] Define how the CPU scene queries and render geometry correspond, and
   document geometry ownership and coordinate conventions.
-- [ ] Add focused checks for scene bounds, generated geometry and collision
+- [x] Add focused checks for scene bounds, generated geometry and collision
   queries, including the existing default scene.
-- [ ] Keep the existing 2D renderer usable until the Eigen 3D renderer chapter
+- [x] Keep the existing 2D renderer usable until the Eigen 3D renderer chapter
   is complete.
 
 **Acceptance:** The default scene has explicit finite 3D bounds and a
 backend-neutral render-geometry contract; its geometry and CPU collision
 queries pass focused checks.
+
+The existing analytic collision queries remain the unbounded side-profile
+extrusion in this sprint; finite CPU collision bounds are addressed in Sprint
+10.
 
 #### Sprint 10 — Validate the 3D scene on the Eigen backend
 

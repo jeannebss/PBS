@@ -77,6 +77,13 @@ it with:
 ./build/waterfall_baseline 300
 ```
 
+Check the backend-neutral scene bounds, generated mesh, normals and collision
+queries without opening a window:
+
+```bash
+./build/waterfall_scene_check
+```
+
 Sprint 8 measurements on the development host (Intel Core i7-6700 and
 GeForce GTX 1070, 8 GiB):
 
