@@ -132,6 +132,7 @@ int App::run() {
 
         ImGui::SetNextWindowSize(ImVec2(300, 0), ImGuiCond_FirstUseEver);
         ImGui::Begin("Simulation");
+        ImGui::Text("FPS: %.1f", ImGui::GetIO().Framerate);
 #if !WATERFALL_HAS_CUDA
         ImGui::TextUnformatted(
             "Camera: left-drag orbit, right-drag pan, wheel zoom");
