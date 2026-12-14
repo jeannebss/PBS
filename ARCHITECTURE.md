@@ -99,7 +99,7 @@ src/
 ├─ render/
 │   ├─ RenderParams.h
 │   ├─ Renderer.h / Renderer.cpp
-│   ├─ WaterSurface.h / WaterSurface.cpp   screen-space water surface
+│   ├─ WaterSurface.h / WaterSurface.cpp   screen-space water and spray surfaces
 │   └─ ShaderProgram.h / ShaderProgram.cpp shader compile/link helper
 ├─ gpu_context/
 │   ├─ GpuContext.h / GpuContext.cpp
@@ -493,23 +493,23 @@ standard vectors with Eigen intermediates.
 - `src/render/RenderParams.h` reserves shared rendering/playback settings.
 - `src/render/Renderer.*` creates the terrain, compiles OpenGL shaders, draws
   particles and cloud voxels and owns the camera and rendering resources.
-- `src/render/WaterSurface.*` draws the water as a screen-space surface;
-  `src/render/ShaderProgram.*` compiles and links the shader programs of both.
+- `src/render/WaterSurface.*` draws the water and the spray as screen-space
+  surfaces; `src/render/ShaderProgram.*` compiles and links the shader
+  programs of both.
 
 `App::run()` keeps application controls and frame orchestration in
 `src/app/App.cpp`; GLFW/OpenGL drawing and camera handling live in
 `src/render/Renderer.cpp`. The renderer has no backend-specific branches; the
 CPU and CUDA executables compile the same rendering code and differ only in the
 memory space of the views they receive. It uses `Scene::renderMesh()` for the
-3D terrain and rock geometry. Spray uses depth-tested, circular point sprites
-with sphere-style diffuse shading. Their world-space diameters are projected to
-pixels using the current camera depth and framebuffer height, with a
-2-to-20-pixel clamp; spray is cyan. Water is drawn by `WaterSurface` as a
-screen-space surface, in four passes over the same water position buffer:
+3D terrain and rock geometry. Water and spray are each drawn by a
+`WaterSurface` instance as a screen-space surface, in four passes over the
+particle position buffer:
 
-1. Each particle is drawn as a sphere of radius `0.8 * Params::spacing` into an
-   offscreen `R32F` texture holding the linear view depth of the nearest
-   sphere (depth-tested among the spheres).
+1. Each particle is drawn as a sphere into an offscreen `R32F` texture holding
+   the linear view depth of the nearest sphere (depth-tested among the
+   spheres). Water spheres have radius `0.8 * Params::spacing`, spray spheres
+   2 cm.
 2. The same spheres add their chord lengths into an `R16F` thickness texture.
 3. Two iterations of a separable narrow-range blur (after Truong and Yuksel,
    2018) smooth the depth: neighbours more than two sphere radii behind the
@@ -522,21 +522,29 @@ screen-space surface, in four passes over the same water position buffer:
    thickness. It writes premultiplied colour into the caller's framebuffer and
    is depth-tested against the opaque scene, but does not write depth.
 
-The "Water surface" checkbox switches back to blue point sprites, which are
-also the fallback if the surface's shaders or framebuffers are unavailable.
-At 1280x720 on the RTX 4050 laptop development host a whole frame draws in
-about 0.8 ms in the default view and 2.1 ms in close-ups with the surface,
-against 0.06-0.13 ms with water point sprites (measured offscreen, GPU work
-included). Occupied cloud cells
+The two surfaces differ only in sphere radius, colour and absorption: 4 per
+metre for the blue water and 40 for the paler spray, whose small droplets
+scatter more light. Neither writes depth, so the spray is drawn after the
+water and covers it even where it lies behind; this holds because the spray
+mostly flies in front of the water. The "Water surface" checkbox switches both
+back to depth-tested, circular point sprites with sphere-style diffuse shading
+(blue water, cyan spray), which are also the fallback if the surfaces' shaders
+or framebuffers are unavailable. The sprites' world-space diameters are
+projected to pixels using the current camera depth and framebuffer height,
+with a 2-to-20-pixel clamp. At 1280x720 on the RTX 4050 laptop development
+host a whole frame with both surfaces draws in about 0.5 ms in the overview
+and 1.7-2.8 ms in close-ups, of which the spray takes 0.2-1.35 ms, against
+0.03-0.06 ms with point sprites (measured offscreen, GPU work included).
+Occupied cloud cells
 are packed with Beer-Lambert opacity `1 - exp(-cloudExtinction * density *
 gridH)`, scaled by `Params::cloudOpacity` (both display only, adjustable with
 the "Cloud extinction" and "Cloud opacity" sliders, ignored by both
 backends), sorted back-to-front by camera depth
 and drawn as soft-edged point sprites sized to the grid spacing. They blend
 over opaque terrain, water and spray while depth testing remains enabled and
-depth writes are disabled for the cloud pass. Because the water surface does
-not write depth, cloud cells behind it are drawn over it as a veil instead of
-being cut out by translucent water. This cell-sprite view is not a
+depth writes are disabled for the cloud pass. Because the water and spray
+surfaces do not write depth, cloud cells behind them are drawn over them as a
+veil instead of being cut out. This cell-sprite view is not a
 continuous volumetric reconstruction. Before upload or draw, water and spray
 view lengths are checked against three floats per reported particle, and draw
 counts are bounded by OpenGL's `GLsizei` limit. The renderer consumes only the

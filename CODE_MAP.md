@@ -13,7 +13,7 @@ project-maintained source.
 | [`src/`](./src/) | Application, rendering, graphics-context support, and simulation code. `src/main.cpp` is the application entry point. |
 | [`src/app/`](./src/app/) | Application lifecycle and frame loop, including window setup, UI controls, and coordination of simulation and rendering. |
 | [`src/gpu_context/`](./src/gpu_context/) | Graphics/compute setup and CUDA–OpenGL interop helpers used to transfer simulation data to graphics buffers. |
-| [`src/render/`](./src/render/) | Backend-independent OpenGL renderer, camera, and rendering settings for the scene, the screen-space water surface, and the simulation particles/cloud. |
+| [`src/render/`](./src/render/) | Backend-independent OpenGL renderer, camera, and rendering settings for the scene, the screen-space water and spray surfaces, and the simulation particles/cloud. |
 | [`src/sim/`](./src/sim/) | Backend-neutral simulation facade, interfaces, types, parameters, and shared scene geometry. This is the boundary between the application and solver implementations. |
 | [`src/sim/backends/`](./src/sim/backends/) | Concrete simulation implementations, separated by compute backend. |
 | [`src/sim/backends/eigen/`](./src/sim/backends/eigen/) | CPU simulation backend implemented in C++ with Eigen. Contains its backend factory and CPU-specific data types. |

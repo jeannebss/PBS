@@ -30,7 +30,8 @@ public:
     // Multiplies the opacity of every drawn cloud cell; clamped to [0, 1].
     void setCloudOpacity(float opacity);
     void setCloudExtinction(float extinction);
-    // Screen-space water surface on, or water drawn as point sprites.
+    // Screen-space surfaces for the water and the spray on, or both drawn as
+    // point sprites.
     void setWaterSurface(bool enabled);
     void zoom(float offset);
     void updateCameraInput(GLFWwindow* window, int framebufferHeight,
@@ -41,6 +42,7 @@ private:
     CudaGLBuffer sprayBuffer;
     CudaGLBuffer cloudBuffer;
     WaterSurface waterSurface;
+    WaterSurface spraySurface;
     bool waterSurfaceEnabled = true;
     std::vector<float> cloudPositions;
     unsigned int program = 0;

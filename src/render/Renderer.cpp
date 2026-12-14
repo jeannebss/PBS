@@ -334,9 +334,16 @@ bool Renderer::initialize(GpuContext& gpuContext, const Params& params,
     glGetFloatv(GL_ALIASED_LINE_WIDTH_RANGE, lineWidthRange);
     axisLineWidth = std::clamp(2.0f, lineWidthRange[0], lineWidthRange[1]);
 
-    if (!waterSurface.initialize(static_cast<float>(params.spacing)))
-        std::fprintf(stderr,
-                     "Water surface shaders unavailable; drawing water as points\n");
+    // Water spheres of 0.8 x spacing overlap their neighbours, which sit
+    // further apart at the surface than the rest spacing, and leave no holes.
+    // Spray droplets are smaller and paler, and scatter more light per metre.
+    const float waterColor[3] = {0.10f, 0.45f, 0.85f};
+    const float sprayColor[3] = {0.75f, 0.90f, 1.00f};
+    if (!waterSurface.initialize(0.8f * static_cast<float>(params.spacing),
+                                 waterColor, 4.0f) ||
+        !spraySurface.initialize(0.02f, sprayColor, 40.0f))
+        std::fprintf(stderr, "Surface shaders unavailable; drawing water and "
+                             "spray as points\n");
     return true;
 }
 
@@ -456,17 +463,26 @@ void Renderer::draw(const SimulationView& view, int framebufferWidth,
     glUniform4f(tintLocation, 0.25f, 0.55f, 1.00f, 1.0f);
     glDrawArrays(GL_LINES, 4, 2);
 
-    drawArrays(vao, sprayBuffer, static_cast<GLsizei>(view.sprayCount), program,
-               tintLocation, particleShapeLocation, particleDiameterLocation,
-               0.45f, 0.88f, 1.0f, 0.014f);
-    const bool surfaceDrawn =
+    // Both surfaces are translucent and write no depth, so the spray, which
+    // mostly flies in front of the water, is drawn last.
+    const bool waterDrawn =
         waterSurfaceEnabled &&
         waterSurface.draw(waterBuffer.handle(),
                           static_cast<GLsizei>(view.waterCount),
                           viewTransform.data(), projection.data(),
                           framebufferWidth, framebufferHeight);
+    const bool sprayDrawn =
+        waterSurfaceEnabled &&
+        spraySurface.draw(sprayBuffer.handle(),
+                          static_cast<GLsizei>(view.sprayCount),
+                          viewTransform.data(), projection.data(),
+                          framebufferWidth, framebufferHeight);
     glUseProgram(program);
-    if (!surfaceDrawn)
+    if (!sprayDrawn)
+        drawArrays(vao, sprayBuffer, static_cast<GLsizei>(view.sprayCount),
+                   program, tintLocation, particleShapeLocation,
+                   particleDiameterLocation, 0.45f, 0.88f, 1.0f, 0.014f);
+    if (!waterDrawn)
         drawArrays(vao, waterBuffer, static_cast<GLsizei>(view.waterCount),
                    program, tintLocation, particleShapeLocation,
                    particleDiameterLocation, 0.06f, 0.38f, 1.0f, 0.038f);
@@ -507,6 +523,7 @@ bool Renderer::shutdown(std::string& error) {
     releaseBuffer(sprayBuffer, "Spray buffer");
     releaseBuffer(cloudBuffer, "Cloud buffer");
     waterSurface.release();
+    spraySurface.release();
     if (axisBuffer)
         glDeleteBuffers(1, &axisBuffer);
     if (terrainIndexBuffer)

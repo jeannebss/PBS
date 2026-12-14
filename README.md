@@ -61,10 +61,9 @@ The renderer, used unchanged by both executables, visualizes occupied
 cloud-grid cells as soft-edged,
 translucent point sprites. Cells are sorted back-to-front and depth-tested
 against the opaque terrain, water and spray. This is a cell-based cloud
-visualization, not volumetric ray marching. Water is drawn as a continuous,
-translucent screen-space surface reconstructed from the particles; the "Water
-surface" checkbox switches it back to point sprites. Spray stays as point
-sprites.
+visualization, not volumetric ray marching. Water and spray are drawn as
+continuous, translucent screen-space surfaces reconstructed from the particles;
+the "Water surface" checkbox switches both back to point sprites.
 
 On a host with a supported NVIDIA GPU and driver, run the headless scene
 collision, simulation, cloud and device-view checks with:

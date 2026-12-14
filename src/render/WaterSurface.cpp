@@ -9,10 +9,6 @@
 
 namespace {
 
-// Sphere radius relative to the particle spacing. Surface particles sit
-// further apart than the rest spacing, so the spheres need this much to
-// overlap and leave no holes in the surface.
-constexpr float kRadiusScale = 0.8f;
 // Blur radius and depth range relative to the sphere radius.
 constexpr float kBlurRadiusScale = 3.0f;
 constexpr float kDepthRangeScale = 2.0f;
@@ -120,11 +116,11 @@ uniform sampler2D depthTexture;
 uniform sampler2D thicknessTexture;
 uniform mat4 view;
 uniform mat4 projection;
+uniform vec3 waterColor;
+uniform float absorption;
 out vec4 color;
 
-const vec3 kWaterColor = vec3(0.10, 0.45, 0.85);
 const vec3 kSkyColor = vec3(0.30, 0.40, 0.50);
-const float kAbsorption = 4.0;
 
 float depthAt(ivec2 pixel) {
     ivec2 last = textureSize(depthTexture, 0) - 1;
@@ -169,8 +165,8 @@ void main() {
     float specular =
         pow(max(dot(normal, normalize(toLight + toEye)), 0.0), 80.0);
     float thickness = texelFetch(thicknessTexture, pixel, 0).r;
-    float opacity = 1.0 - exp(-kAbsorption * thickness);
-    color = vec4((1.0 - fresnel) * opacity * diffuse * kWaterColor +
+    float opacity = 1.0 - exp(-absorption * thickness);
+    color = vec4((1.0 - fresnel) * opacity * diffuse * waterColor +
                      fresnel * kSkyColor + 0.6 * specular,
                  1.0 - (1.0 - fresnel) * (1.0 - opacity));
     vec4 clip = projection * vec4(position, 1.0);
@@ -180,8 +176,9 @@ void main() {
 
 } // namespace
 
-bool WaterSurface::initialize(float particleSpacing) {
-    radius = kRadiusScale * particleSpacing;
+bool WaterSurface::initialize(float sphereRadius, const float* color,
+                              float absorption) {
+    radius = sphereRadius;
     sphereProgram = createShaderProgram(kSphereVertex, kSphereFragment);
     blurProgram = createShaderProgram(kScreenVertex, kBlurFragment);
     shadeProgram = createShaderProgram(kScreenVertex, kShadeFragment);
@@ -189,6 +186,8 @@ bool WaterSurface::initialize(float particleSpacing) {
         return false;
     glUseProgram(shadeProgram);
     glUniform1i(glGetUniformLocation(shadeProgram, "thicknessTexture"), 1);
+    glUniform3fv(glGetUniformLocation(shadeProgram, "waterColor"), 1, color);
+    glUniform1f(glGetUniformLocation(shadeProgram, "absorption"), absorption);
     glUseProgram(0);
 
     glGenVertexArrays(1, &vao);
@@ -236,8 +235,8 @@ bool WaterSurface::resize(int newWidth, int newHeight) {
         glBindFramebuffer(GL_FRAMEBUFFER, target->framebuffer);
         if (glCheckFramebufferStatus(GL_FRAMEBUFFER) !=
             GL_FRAMEBUFFER_COMPLETE) {
-            std::fprintf(stderr, "Water surface framebuffer is incomplete; "
-                                 "drawing water as points\n");
+            std::fprintf(stderr, "Surface framebuffer is incomplete; "
+                                 "drawing particles as points\n");
             ready = false;
         }
     }

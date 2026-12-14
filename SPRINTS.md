@@ -462,3 +462,25 @@ water, a limitation of the separable blur. On the tilted pool of the inlet
 close-up the blur also moves the surface about 3 cm away from the camera,
 mostly in the vertical pass, which skips neighbours in front but clamps and
 keeps those behind.
+
+#### Sprint 17 — Screen-space spray
+
+**Goal:** Draw the spray with the same screen-space surface as the water, with
+as little new code as possible.
+
+- [x] Pass the sphere radius, colour and absorption to `WaterSurface` and draw
+  the spray with a second instance after the water.
+- [x] Keep the "Water surface" checkbox and the point-sprite fallback for both.
+- [ ] Check the spray's look interactively in both executables.
+
+**Acceptance:** Both executables draw water and spray as surfaces by default,
+and the checkbox switches both back to points.
+
+Notes: every isolated water particle past the cliff edge spawns a spray
+particle each step at its own position and velocity, so the spray forms
+trails of nearly coincident particles (in an offscreen CUDA run 90% had a
+neighbour within 0.5 mm) and fills the 20000-particle cap within 6 s. As a
+surface it shows as white beads and streaks behind the droplets. At the old
+sprite radius (0.7 cm) the spray was barely visible, so it uses 2 cm. The
+spray surface adds about 0.2 ms per frame in the overview and up to 1.35 ms
+in spray close-ups.
