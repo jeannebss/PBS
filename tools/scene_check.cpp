@@ -111,6 +111,30 @@ void checkCollisionQueries(const Scene& scene) {
             "segment collision missed the finite depth boundary");
     require(std::abs(closest.z()) < 1e-3 && normal.z() < -0.99,
             "finite depth segment projection is incorrect");
+
+    // The rock distance is not exact: a point projected out of the rock can
+    // stay just inside it. A segment from there into the air must not hit.
+    require(scene.insideSolid({2.55, 0.7, 0.8}, closest, normal),
+            "rock collision query missed the obstacle side");
+    const Vec3 underSurface = closest;
+    require(scene.insideSolid(underSurface, closest, normal),
+            "rock projection left the surface; this check needs a new start");
+    require(!scene.segmentIntersectsSolid(underSurface,
+                                          underSurface + 0.02 * normal,
+                                          closest, normal),
+            "segment leaving the rock was held at its start");
+
+    // A particle resting on a surface and moving slightly into it slides.
+    require(scene.segmentIntersectsSolid({3.0, 0.2, 0.8}, {3.1, 0.199, 0.8},
+                                         closest, normal) &&
+                std::abs(closest.x() - 3.1) < 1e-3 &&
+                std::abs(closest.y() - 0.2) < 1e-3,
+            "particle on the basin floor did not slide along it");
+    require(scene.segmentIntersectsSolid({0.98, kCliffTopY, 0.8},
+                                         {1.02, kCliffTopY - 0.001, 0.8},
+                                         closest, normal) &&
+                closest.x() > 1.0 && !scene.insideSolid(closest, closest, normal),
+            "particle on the cliff top did not slide over the edge");
 }
 
 void checkSweptWaterCollision(const Scene& scene) {

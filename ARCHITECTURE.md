@@ -249,7 +249,16 @@ diffuse lighting.
 The collision query uses the same finite terrain profile and rock shape,
 extruded only across the scene's z bounds. It returns no terrain or rock
 collision outside the finite x/y/z geometry bounds; the simulation's existing
-box-boundary handling remains responsible for particle confinement.
+box-boundary handling remains responsible for particle confinement. The swept
+query stops a segment at its first solid crossing and keeps the rest of the
+motion along the surface there (collide and slide). A segment that starts
+inside a solid reports its end point instead, because the rock's distance is
+not exact and a particle projected out of the rock can stay just inside it.
+Stopping a particle at the crossing, which for a particle resting on a surface
+is its start, would hold it in place while its velocity grows, and the CFL
+limit would then shrink the time step for the whole scene. The scene's side
+faces coincide with the box walls, and points exactly on them count as
+outside, so water clamped onto a wall can still sink into the terrain there.
 
 **One scene definition for both backends.** `sim/SceneGeometry.h` is the single
 definition of the scene dimensions, the signed-distance function (terrain

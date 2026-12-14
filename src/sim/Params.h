@@ -23,10 +23,12 @@ struct Params {
     // SceneGeometry::kCliffTopY raises the source with the cliff.
     Vec3 flowPos{0.025, SceneGeometry::kCliffTopY + 0.025, 0.55};
     Vec3 flowVelocity{1.0, 0.0, 0.0};
-    int flowParticleNumber = 5;
+    // One column of flowParticleNumber (y) by flowWidthNumber (z) particles
+    // every flowColumnGap spacings: 8 x 10 x 1 m/s / 0.05 m = 1600 particles/s.
+    int flowParticleNumber = 8;
     int flowWidthNumber = 10;
     double flowInletLength = 0.076;
-    double flowColumnGap = 1.5;
+    double flowColumnGap = 1.0;
     double flowPrefillLength = 0.95;
     std::size_t maxParticles = 20000;
 

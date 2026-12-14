@@ -152,9 +152,13 @@ WATERFALL_HD inline bool insideSolid(const T point[3], T closest[3],
     return true;
 }
 
-// Swept collision of the segment from -> to: samples the segment at most
-// kSegmentSampleSpacing apart, refines the first solid crossing by bisection
-// and reports it like insideSolid.
+// Swept collision of the segment from -> to, reported like insideSolid:
+// samples the segment at most kSegmentSampleSpacing apart, refines the first
+// solid crossing by bisection and keeps the rest of the motion along the
+// surface there. A segment that starts inside a solid reports its end, since
+// the rock distance is not exact and a projected particle can stay just inside
+// the rock. Both rules let a particle on a surface slide along it: stopping it
+// at the crossing, which is its start, would hold it while its velocity grows.
 template <typename T>
 WATERFALL_HD inline bool segmentIntersectsSolid(const T from[3], const T to[3],
                                                 T closest[3], T normal[3]) {
@@ -163,7 +167,7 @@ WATERFALL_HD inline bool segmentIntersectsSolid(const T from[3], const T to[3],
                                     delta[2] * delta[2]);
     const T startDistance = signedDistance(from[0], from[1], from[2]);
     if (startDistance < T(0))
-        return insideSolid(from, closest, normal);
+        return insideSolid(to, closest, normal);
     if (startDistance >= length)
         return false;
 
@@ -197,7 +201,23 @@ WATERFALL_HD inline bool segmentIntersectsSolid(const T from[3], const T to[3],
         const T inside[3] = {from[0] + delta[0] * insideT,
                              from[1] + delta[1] * insideT,
                              from[2] + delta[2] * insideT};
-        return insideSolid(inside, closest, normal);
+        insideSolid(inside, closest, normal);
+
+        // Slide: remove the normal part of the motion left after the
+        // crossing. A slid point inside a solid, in a concave corner, is
+        // reported as its projection instead.
+        const T rest[3] = {to[0] - closest[0], to[1] - closest[1],
+                           to[2] - closest[2]};
+        const T restNormal = rest[0] * normal[0] + rest[1] * normal[1] +
+                             rest[2] * normal[2];
+        const T slid[3] = {closest[0] + rest[0] - restNormal * normal[0],
+                           closest[1] + rest[1] - restNormal * normal[1],
+                           closest[2] + rest[2] - restNormal * normal[2]};
+        if (!insideSolid(slid, closest, normal)) {
+            for (int axis = 0; axis < 3; ++axis)
+                closest[axis] = slid[axis];
+        }
+        return true;
     }
     return false;
 }

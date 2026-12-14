@@ -485,6 +485,47 @@ sprite radius (0.7 cm) the spray was barely visible, so it uses 2 cm. The
 spray surface adds about 0.2 ms per frame in the overview and up to 1.35 ms
 in spray close-ups.
 
+#### Sprint 19 — Stronger waterfall flow
+
+**Goal:** Send more water over the cliff and keep the simulation at its
+configured time step, on both backends.
+
+- [x] Let the swept collision keep the rest of the motion along the surface
+  after a crossing, and report the end point of a segment that starts inside a
+  solid, so particles resting on a surface or just inside the rock are no
+  longer held in place. Add scene checks for both.
+- [x] Raise the inlet from 667 to 1600 particles/s: 8 rows instead of 5, and
+  columns one spacing apart instead of 1.5 spacings.
+- [ ] Check the waterfall look and frame rate interactively in both
+  executables.
+
+**Acceptance:** No water particle gains speed while held on a surface, the
+inlet adds 1600 particles/s at the configured time step and the CPU/CUDA
+checks pass.
+
+Notes: the swept collision used to stop a particle at its first solid
+crossing. For a particle resting on the basin floor or the cliff top, that
+crossing is its start, so it stayed in place while pressure kept raising its
+velocity; the inexact rock distance also left projected particles just inside
+the rock, where the next step reported the start again. With the old inlet,
+after 6000 steps on CUDA about 270 particles were above 12 m/s, the fastest at
+82 m/s, and the CFL limit had cut dt from 0.002 to 0.0005: the scene ran at a
+quarter of its speed and the inlet added a quarter of the water per step. On
+the CPU a pinned floor particle reached 96 m/s within 2000 steps of the new
+inlet.
+With both fixes, the fastest water particle stays at 8.5-11.6 m/s on both
+backends, none exceeds 12 m/s, and the water count grows by 1600 per second
+until the 20000 cap after about 11.5 s. Points exactly on the box walls at
+x = 0, z = 0 and z = 1.6 have a signed distance of 0 and count as outside,
+so water clamped onto a wall still sinks into the floor, cliff or rock: about
+900-1300 particles at a time on CUDA once the basin is full, plus about 130
+behind the cliff, which the basin drain never removes. The 300-step Eigen
+baseline now gives water_count 2480, spray_count 290, centroid
+0.826372410,4.324558714,0.777642795, max_speed 5.416357609 and
+cloud_density_total 306.199930590 (with `Params::beta = 0.5`). A CUDA step
+stays at about 6.4-6.8 ms; a CPU step grows from 55 ms at 3000 water
+particles to 89 ms at 11000.
+
 #### Sprint 20 — Spray behind the water
 
 **Goal:** Stop drawing the spray on top of the water where it lies inside or
