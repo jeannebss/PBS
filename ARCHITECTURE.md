@@ -34,9 +34,11 @@ the two backends are numerically identical.
 ## 1. Project at a glance
 
 Sprint 1 replaces the previous embedded viewer with a direct GLFW/OpenGL 3.3
-application. The window and ImGui controls own the frame loop, while the current
-Eigen-backed simulation remains unchanged until Sprint 2. The application packs
-particle positions into `xyz` float arrays before upload.
+application. The window and ImGui controls own the frame loop, while the
+Eigen-backed simulation packs particle positions into `xyz` float arrays
+before upload. The CPU application now renders the shared finite scene mesh
+with a perspective orbit camera. CUDA retains its existing projected 2D scene
+path and analytic scene approximation until Sprint 14.
 
 ## Sprint 2 implementation audit
 
@@ -227,9 +229,15 @@ The shared scene uses world axes `x` for horizontal flow, `y` for height and
 `[0,4] x [0,3] x [0,1.6]`. `Scene::renderMesh()` returns an owned triangle mesh:
 world-space `positions`, per-vertex `normals`, and 32-bit triangle `indices`.
 The mesh contains the default basin/cliff terrain and the elliptical rock
-obstacle; callers own the returned vectors. The renderer does not consume this
-mesh yet; the current 2D renderer remains unchanged until the Eigen 3D renderer
-chapter.
+obstacle; callers own the returned vectors. The CPU renderer uploads this mesh
+and its normals and draws it with indexed triangles and depth testing.
+
+The Eigen application's initial camera targets `(2, 1.5, 0.8)` with yaw
+`0.8` radians, pitch `0.4` radians and distance `8`. Its 45-degree perspective
+projection updates with framebuffer aspect ratio. Left-drag orbits,
+right-drag pans and the wheel zooms (distance clamped to `[2.2, 30]`). World
+axes are `x` red, `y` green and `z` blue; terrain uses ambient-plus-directional
+diffuse lighting.
 
 The CPU collision query uses the same finite terrain profile and rock shape,
 extruded only across the scene's z bounds. It returns no terrain or rock
@@ -464,8 +472,11 @@ standard vectors with Eigen intermediates.
 - `src/render/Renderer.*` creates the terrain, compiles OpenGL shaders, draws
   particles and cloud voxels as points and presents the ImGui controls.
 
-Terrain geometry is generated from the same basic cliff profile used by the
-simulation's scene-distance calculations.
+The current implementation keeps the frame loop, camera and draw calls in
+`src/main.cpp`; the `render/` entries above describe the intended component
+layout. The current frame loop uses `Scene::renderMesh()` for the 3D terrain
+and rock geometry, and draws water, spray and occupied cloud cells as
+depth-tested points pending the subsequent Eigen rendering sprints.
 
 ### Graphics/compute boundary
 

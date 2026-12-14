@@ -308,17 +308,20 @@ functional and validated.
 
 **Goal:** Establish a real 3D view and render the shared scene geometry.
 
-- [ ] Add a perspective camera with orbit, pan and zoom controls, and a
+- [x] Add a perspective camera with orbit, pan and zoom controls, and a
   documented initial viewpoint.
-- [ ] Enable depth testing and correct viewport/aspect handling on resize.
-- [ ] Render terrain and obstacles from the shared scene geometry, replacing
+- [x] Enable depth testing and correct viewport/aspect handling on resize.
+- [x] Render terrain and obstacles from the shared scene geometry, replacing
   the hardcoded 2D terrain triangles.
-- [ ] Add a clear, stable world-axis convention and basic lighting/materials
+- [x] Add a clear, stable world-axis convention and basic lighting/materials
   that make scene depth and shape readable.
 - [ ] Verify window controls and simulation controls remain usable together.
 
 **Acceptance:** The Eigen executable shows the finite scene in perspective,
 supports camera navigation and resizing, and displays terrain depth correctly.
+
+Interactive verification remains outstanding on a display host; the current
+environment has no display server.
 
 #### Sprint 12 — Render Eigen water and spray in 3D
 
