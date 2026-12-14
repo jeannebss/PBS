@@ -1,4 +1,5 @@
 #include "sim/Scene.h"
+#include "sim/SceneGeometry.h"
 #include "sim/backends/eigen/sph/SPHSolver.h"
 
 #include <cmath>
@@ -71,7 +72,9 @@ void checkCollisionQueries(const Scene& scene) {
     Vec3 closest;
     Vec3 normal;
 
-    require(scene.surfaceY(0.5) == 3.0 && scene.surfaceY(2.0) == 0.2,
+    using namespace SceneGeometry;
+    require(scene.surfaceY(0.5) == kCliffTopY &&
+                scene.surfaceY(2.0) == kBasinFloorY,
             "scene surface heights do not match the terrain profile");
     require(scene.insideSolid({3.5, 0.1, 0.8}, closest, normal),
             "basin floor collision query missed the solid");
@@ -79,7 +82,7 @@ void checkCollisionQueries(const Scene& scene) {
             "basin floor collision projection is incorrect");
     require(!scene.insideSolid({3.5, 0.3, 0.8}, closest, normal),
             "basin air was classified as solid");
-    require(scene.insideSolid({0.5, 2.9, 0.8}, closest, normal),
+    require(scene.insideSolid({0.5, kCliffTopY - 0.1, 0.8}, closest, normal),
             "cliff collision query missed the solid");
     require(scene.insideSolid({2.2, 0.65, 0.8}, closest, normal),
             "rock collision query missed the obstacle");
@@ -117,7 +120,8 @@ void checkSweptWaterCollision(const Scene& scene) {
     params.Cr = 0.0;
 
     WaterParticles water;
-    water.addParticle({0.5, 3.1, 0.8}, {100.0, -60.0, 0.0});
+    water.addParticle({0.5, SceneGeometry::kCliffTopY + 0.1, 0.8},
+                      {100.0, -60.0, 0.0});
     SPH solver(params, water, scene);
     solver.step();
 
@@ -125,7 +129,7 @@ void checkSweptWaterCollision(const Scene& scene) {
     Vec3 normal;
     require(!scene.insideSolid(water.x[0], closest, normal),
             "water particle penetrated the cliff during a timestep");
-    require(water.x[0].y() >= 3.0 - 1e-3,
+    require(water.x[0].y() >= SceneGeometry::kCliffTopY - 1e-3,
             "water particle crossed the cliff instead of colliding");
     require(water.v[0].y() > 0.0,
             "water particle velocity was not reflected by the cliff");
@@ -137,11 +141,12 @@ int main() {
     try {
         const Scene scene;
         const SceneBounds bounds = scene.bounds();
-        require(bounds.minimum.x() == 0.0 && bounds.minimum.y() == 0.0 &&
-                    bounds.minimum.z() == 0.0 &&
-                    bounds.maximum.x() == 4.0 &&
-                    bounds.maximum.y() == 3.0 &&
-                    bounds.maximum.z() == 1.6,
+        using namespace SceneGeometry;
+        require(bounds.minimum.x() == kMinX && bounds.minimum.y() == kMinY &&
+                    bounds.minimum.z() == kMinZ &&
+                    bounds.maximum.x() == kMaxX &&
+                    bounds.maximum.y() == kMaxY &&
+                    bounds.maximum.z() == kMaxZ,
                 "default scene bounds are incorrect");
 
         const SceneMesh mesh = scene.renderMesh();
@@ -150,7 +155,10 @@ int main() {
         checkSweptWaterCollision(scene);
         std::cout << "scene_vertices=" << mesh.positions.size() << '\n'
                   << "scene_triangles=" << mesh.indices.size() / 3 << '\n'
-                  << "scene_bounds=0,0,0:4,3,1.6\n";
+                  << "scene_bounds=" << bounds.minimum.x() << ','
+                  << bounds.minimum.y() << ',' << bounds.minimum.z() << ':'
+                  << bounds.maximum.x() << ',' << bounds.maximum.y() << ','
+                  << bounds.maximum.z() << '\n';
         return EXIT_SUCCESS;
     } catch (const std::exception& error) {
         std::cerr << "Scene check failed: " << error.what() << '\n';

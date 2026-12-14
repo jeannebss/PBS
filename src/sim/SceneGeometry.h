@@ -13,7 +13,7 @@
 namespace SceneGeometry {
 
 inline constexpr double kCliffEdgeX = 1.0;
-inline constexpr double kCliffTopY = 3.0;
+inline constexpr double kCliffTopY = 4.5; // also sets the inlet height (Params::flowPos)
 inline constexpr double kBasinFloorY = 0.2;
 inline constexpr double kRockCenterX = 2.2;
 inline constexpr double kRockCenterY = 0.55;
@@ -22,7 +22,7 @@ inline constexpr double kRockRadiusY = 0.35;
 inline constexpr double kMinX = 0.0;
 inline constexpr double kMaxX = 4.0;
 inline constexpr double kMinY = 0.0;
-inline constexpr double kMaxY = kCliffTopY;
+inline constexpr double kMaxY = kCliffTopY + 10.f;
 inline constexpr double kMinZ = 0.0;
 inline constexpr double kMaxZ = 1.6;
 

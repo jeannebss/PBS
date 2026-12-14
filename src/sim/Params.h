@@ -1,5 +1,6 @@
 #pragma once
 
+#include "sim/SceneGeometry.h"
 #include "sim/Types.h"
 
 #include <cstddef>
@@ -18,7 +19,9 @@ struct Params {
         return rho0 * (dim == 2 ? spacing * spacing : spacing * spacing * spacing);
     }
 
-    Vec3 flowPos{0.025, 3.025, 0.55};
+    // Inlet sits half a particle spacing above the cliff top, so raising
+    // SceneGeometry::kCliffTopY raises the source with the cliff.
+    Vec3 flowPos{0.025, SceneGeometry::kCliffTopY + 0.025, 0.55};
     Vec3 flowVelocity{1.0, 0.0, 0.0};
     int flowParticleNumber = 5;
     int flowWidthNumber = 10;
@@ -33,7 +36,7 @@ struct Params {
     double rhoIso() const { return alphaIso * rho0; }
 
     Vec3 boxMin{0.0, 0.0, 0.0};
-    Vec3 boxMax{4.0, 4.0, 1.6};
+    Vec3 boxMax{4.0, 6.0, 1.6};
     double wallDamping = 0.5;
 
     double Cr = 0.5;
@@ -43,7 +46,7 @@ struct Params {
 
     double beta = 500.0;
     int nx = 40;
-    int ny = 40;
+    int ny = 80;
     int nz = 16;
     double gridH = 0.1;
     double cloudBuoyancy = 0.002;

@@ -233,7 +233,8 @@ The mesh contains the default basin/cliff terrain and the elliptical rock
 obstacle; callers own the returned vectors. The renderer uploads this mesh
 and its normals and draws it with indexed triangles and depth testing.
 
-The application's initial camera (both executables) targets `(2, 1.5, 0.8)` with yaw
+The application's initial camera (both executables) targets
+`(2, kCliffTopY / 2, 0.8)` with yaw
 `0.8` radians, pitch `0.4` radians and distance `8`. Its 45-degree perspective
 projection updates with framebuffer aspect ratio. Left-drag orbits,
 right-drag pans and the wheel zooms (distance clamped to `[2.2, 30]`). World
@@ -254,7 +255,9 @@ scalar type, annotated with `WATERFALL_HD` from `sim/HostDevice.h`, and use
 only plain scalars and arrays. `Scene` (`sim/Scene.cpp`) instantiates them with
 `double` and also builds its render mesh from the same constants; the CUDA
 backend instantiates them with `float` in device code through thin `float3`
-wrappers. There is no backend-specific copy of the scene. The CUDA backend
+wrappers. There is no backend-specific copy of the scene. The inlet height
+`Params::flowPos.y` is derived from `kCliffTopY`, so changing the cliff height
+moves the water source with it. The CUDA backend
 also exposes `queryDeviceSceneCollisions` for the comparison tool only.
 
 ### 3.5 What an implementation must guarantee

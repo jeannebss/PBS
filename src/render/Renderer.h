@@ -54,7 +54,9 @@ private:
     float axisLineWidth = 1.0f;
     float cloudOpacity = 1.0f;
     struct Camera {
-        float target[3] = {2.0f, 1.5f, 0.8f};
+        // Aims at half the cliff height so the whole fall is in view.
+        float target[3] = {
+            2.0f, static_cast<float>(0.5 * SceneGeometry::kCliffTopY), 0.8f};
         float yaw = 0.8f;
         float pitch = 0.4f;
         float distance = 8.0f;
