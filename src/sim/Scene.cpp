@@ -251,12 +251,15 @@ bool Scene::insideSolid(const Vec3& x, Vec3& closest, Vec3& normal) const {
 
 bool Scene::segmentIntersectsSolid(const Vec3& from, const Vec3& to,
                                    Vec3& closest, Vec3& normal) const {
+    const double length = (to - from).norm();
+    const double startDistance = sdf(from);
+    if (startDistance < 0.0)
+        return insideSolid(from, closest, normal);
+    if (startDistance >= length)
+        return false;
+
     Vec3 ignoredClosest;
     Vec3 ignoredNormal;
-    if (insideSolid(from, closest, normal))
-        return true;
-
-    const double length = (to - from).norm();
     const int samples =
         std::max(32, static_cast<int>(std::ceil(length / 0.05)));
     double previousT = 0.0;

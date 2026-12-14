@@ -1,4 +1,5 @@
 #include "sim/Scene.h"
+#include "sim/backends/eigen/sph/SPHSolver.h"
 
 #include <cmath>
 #include <cstdlib>
@@ -109,6 +110,27 @@ void checkCollisionQueries(const Scene& scene) {
             "finite depth segment projection is incorrect");
 }
 
+void checkSweptWaterCollision(const Scene& scene) {
+    Params params;
+    params.dt = 0.01;
+    params.gravity = Vec3{};
+    params.Cr = 0.0;
+
+    WaterParticles water;
+    water.addParticle({0.5, 3.1, 0.8}, {100.0, -60.0, 0.0});
+    SPH solver(params, water, scene);
+    solver.step();
+
+    Vec3 closest;
+    Vec3 normal;
+    require(!scene.insideSolid(water.x[0], closest, normal),
+            "water particle penetrated the cliff during a timestep");
+    require(water.x[0].y() >= 3.0 - 1e-3,
+            "water particle crossed the cliff instead of colliding");
+    require(water.v[0].y() > 0.0,
+            "water particle velocity was not reflected by the cliff");
+}
+
 }  // namespace
 
 int main() {
@@ -125,6 +147,7 @@ int main() {
         const SceneMesh mesh = scene.renderMesh();
         checkMesh(mesh, bounds);
         checkCollisionQueries(scene);
+        checkSweptWaterCollision(scene);
         std::cout << "scene_vertices=" << mesh.positions.size() << '\n'
                   << "scene_triangles=" << mesh.indices.size() / 3 << '\n'
                   << "scene_bounds=0,0,0:4,3,1.6\n";

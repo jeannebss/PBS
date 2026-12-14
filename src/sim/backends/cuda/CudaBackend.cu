@@ -149,6 +149,10 @@ __device__ bool insideSolid(float3 p, const DeviceParams& params,
     return true;
 }
 
+__device__ bool segmentIntersectsSolid(float3 from, float3 to,
+                                       const DeviceParams& params,
+                                       float3& closest, float3& normal);
+
 __device__ int linearCell(int x, int y, int z, const DeviceParams& params) {
     return x + params.cellsX * (y + params.cellsY * z);
 }
@@ -384,6 +388,7 @@ __global__ void integrateAndCollide(Particle* particles, int count,
     if (i >= count)
         return;
     Particle& p = particles[i];
+    const float3 previousPosition = positionOf(p);
     p.vx += p.ax * params.dt;
     p.vy += p.ay * params.dt;
     p.vz += p.az * params.dt;
@@ -409,7 +414,9 @@ __global__ void integrateAndCollide(Particle* particles, int count,
 
     float3 closest, normal;
     const float3 positionNow = positionOf(p);
-    if (insideSolid(positionNow, params, closest, normal)) {
+    if (segmentIntersectsSolid(previousPosition, positionNow, params,
+                               closest, normal) ||
+        insideSolid(positionNow, params, closest, normal)) {
         p.x = closest.x;
         p.y = closest.y;
         p.z = closest.z;
@@ -937,12 +944,38 @@ __global__ void packSprayView(const SprayParticle* particles, int count,
 __device__ bool segmentIntersectsSolid(float3 from, float3 to,
                                        const DeviceParams& params,
                                        float3& closest, float3& normal) {
-    for (int sample = 1; sample <= 32; ++sample) {
-        const float t = static_cast<float>(sample) / 32.0f;
+    float3 ignoredClosest, ignoredNormal;
+    const float distance = length3(sub3(to, from));
+    const float startDistance = sceneSdf(from, params);
+    if (startDistance < 0.0f)
+        return insideSolid(from, params, closest, normal);
+    if (startDistance >= distance)
+        return false;
+
+    const int samples =
+        max(32, static_cast<int>(ceilf(distance / 0.05f)));
+    float previousT = 0.0f;
+    for (int sample = 1; sample <= samples; ++sample) {
+        const float t = static_cast<float>(sample) / samples;
         const float3 point = add3(from, mul3(sub3(to, from), t));
-        float3 ignoredClosest, ignoredNormal;
-        if (insideSolid(point, params, ignoredClosest, ignoredNormal))
-            return insideSolid(point, params, closest, normal);
+        if (!insideSolid(point, params, ignoredClosest, ignoredNormal)) {
+            previousT = t;
+            continue;
+        }
+
+        float outsideT = previousT;
+        float insideT = t;
+        for (int iteration = 0; iteration < 20; ++iteration) {
+            const float midpointT = (outsideT + insideT) * 0.5f;
+            const float3 midpoint =
+                add3(from, mul3(sub3(to, from), midpointT));
+            if (insideSolid(midpoint, params, ignoredClosest, ignoredNormal))
+                insideT = midpointT;
+            else
+                outsideT = midpointT;
+        }
+        const float3 inside = add3(from, mul3(sub3(to, from), insideT));
+        return insideSolid(inside, params, closest, normal);
     }
     return false;
 }

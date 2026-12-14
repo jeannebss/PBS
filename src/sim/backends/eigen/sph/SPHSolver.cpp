@@ -93,7 +93,7 @@ void SPH::integrate() {
     }
 }
 
-void SPH::handleBoundaries() {
+void SPH::handleBoundaries(const std::vector<Vec3>& previousPositions) {
     for (size_t i = 0; i < water.size(); ++i) {
         for (int dim = 0; dim < P.dim; ++dim) {
             if (water.x[i][dim] < P.boxMin[dim]) {
@@ -109,7 +109,9 @@ void SPH::handleBoundaries() {
         }
 
         Vec3 closest, normal;
-        if (scene.insideSolid(water.x[i], closest, normal)) {
+        if (scene.segmentIntersectsSolid(previousPositions[i], water.x[i],
+                                         closest, normal) ||
+            scene.insideSolid(water.x[i], closest, normal)) {
             water.x[i] = closest;
             double vn = water.v[i].dot(normal);
             if (vn < 0)
@@ -124,6 +126,7 @@ void SPH::step() {
     buildCells();
     computeDensities();
     computeAccelerations();
+    const std::vector<Vec3> previousPositions = water.x;
     integrate();
-    handleBoundaries();
+    handleBoundaries(previousPositions);
 }

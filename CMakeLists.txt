@@ -106,7 +106,7 @@ add_executable(waterfall_baseline
 target_link_libraries(waterfall_baseline PRIVATE waterfall_eigen)
 
 add_executable(waterfall_scene_check tools/scene_check.cpp)
-target_link_libraries(waterfall_scene_check PRIVATE waterfall_core)
+target_link_libraries(waterfall_scene_check PRIVATE waterfall_eigen)
 
 if(WATERFALL_BUILD_CUDA)
     include(CheckLanguage)

@@ -24,5 +24,5 @@ class SPH{
         void computeDensities();
         void computeAccelerations();
         void integrate();
-        void handleBoundaries();
+        void handleBoundaries(const std::vector<Vec3>& previousPositions);
 };
