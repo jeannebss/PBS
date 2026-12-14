@@ -1,9 +1,7 @@
 #include "render/Renderer.h"
 
 #include "gpu_context/GpuContext.h"
-#if !WATERFALL_HAS_CUDA
 #include "sim/Scene.h"
-#endif
 
 #include <glad/glad.h>
 #include <GLFW/glfw3.h>
@@ -17,7 +15,6 @@
 
 namespace {
 
-#if !WATERFALL_HAS_CUDA
 using Vec3f = std::array<float, 3>;
 using Matrix4 = std::array<float, 16>;
 
@@ -94,7 +91,6 @@ Matrix4 viewMatrix(const float* target, float yaw, float pitch,
     result[15] = 1.0f;
     return result;
 }
-#endif
 
 GLuint compileShader(GLenum type, const char* source) {
     GLuint shader = glCreateShader(type);
@@ -113,29 +109,6 @@ GLuint compileShader(GLenum type, const char* source) {
 }
 
 GLuint createProgram() {
-#if WATERFALL_HAS_CUDA
-    const char* vertexShader = R"(
-#version 330 core
-layout(location = 0) in vec3 position;
-uniform vec4 tint;
-out vec4 vertexTint;
-void main() {
-    vec2 projected = vec2(position.x / 4.0 * 2.0 - 1.0,
-                          position.y / 4.0 * 2.0 - 1.0);
-    gl_Position = vec4(projected, 0.0, 1.0);
-    gl_PointSize = 5.0;
-    vertexTint = tint;
-}
-)";
-    const char* fragmentShader = R"(
-#version 330 core
-in vec4 vertexTint;
-out vec4 outColor;
-void main() {
-    outColor = vertexTint;
-}
-)";
-#else
     const char* vertexShader = R"(
 #version 330 core
 layout(location = 0) in vec3 position;
@@ -198,7 +171,6 @@ void main() {
     outColor = vec4(vertexTint.rgb * lighting, vertexTint.a);
 }
 )";
-#endif
     const GLuint vertex = compileShader(GL_VERTEX_SHADER, vertexShader);
     if (!vertex)
         return 0;
@@ -265,16 +237,13 @@ void drawArrays(GLuint vao, const CudaGLBuffer& buffer, GLsizei count,
     glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, 0, nullptr);
     glDisableVertexAttribArray(1);
     glVertexAttrib3f(1, 0.0f, 1.0f, 0.0f);
-#if !WATERFALL_HAS_CUDA
     glUniform1i(glGetUniformLocation(program, "useLighting"), GL_FALSE);
     glUniform1i(particleShapeLocation, particleDiameter > 0.0f);
     glUniform1f(particleDiameterLocation, particleDiameter);
-#endif
     glUniform4f(tintLocation, r, g, b, 1.0f);
     glDrawArrays(GL_POINTS, 0, count);
 }
 
-#if !WATERFALL_HAS_CUDA
 void drawCloud(GLuint vao, const CudaGLBuffer& buffer, GLsizei count,
                GLuint program, GLint tintLocation, GLint cloudModeLocation,
                GLint particleShapeLocation, GLint particleDiameterLocation,
@@ -304,7 +273,6 @@ void drawCloud(GLuint vao, const CudaGLBuffer& buffer, GLsizei count,
     glVertexAttrib1f(2, 1.0f);
     glUniform1i(cloudModeLocation, GL_FALSE);
 }
-#endif
 
 } // namespace
 
@@ -320,34 +288,25 @@ bool Renderer::initialize(GpuContext& gpuContext, const Params& params,
     tintLocation = glGetUniformLocation(program, "tint");
     particleShapeLocation = glGetUniformLocation(program, "useParticleShape");
     particleDiameterLocation = glGetUniformLocation(program, "particleDiameter");
-#if !WATERFALL_HAS_CUDA
     cloudModeLocation = glGetUniformLocation(program, "useCloud");
     viewProjectionLocation = glGetUniformLocation(program, "viewProjection");
     lightingLocation = glGetUniformLocation(program, "useLighting");
     pointScaleLocation = glGetUniformLocation(program, "pointScale");
-#endif
 
     glGenVertexArrays(1, &vao);
     glGenBuffers(1, &terrainBuffer);
-#if !WATERFALL_HAS_CUDA
     glGenBuffers(1, &terrainNormalBuffer);
     glGenBuffers(1, &terrainIndexBuffer);
     glGenBuffers(1, &axisBuffer);
-#endif
 
     const std::size_t waterCapacity =
         std::max(params.maxParticles, initialView.waterCount) * 3 *
         sizeof(float);
     const std::size_t sprayCapacity =
         std::max<std::size_t>(1, params.maxSpray) * 3 * sizeof(float);
+    // Occupied cloud cells are packed as xyz position plus opacity.
     const std::size_t cloudCapacity =
-        initialView.cloudDensity.length *
-#if WATERFALL_HAS_CUDA
-        3
-#else
-        4
-#endif
-        * sizeof(float);
+        initialView.cloudDensity.length * 4 * sizeof(float);
     if (!waterBuffer.create(gpuContext, waterCapacity, error))
         return false;
 
@@ -369,19 +328,6 @@ bool Renderer::initialize(GpuContext& gpuContext, const Params& params,
                      "CUDA/OpenGL buffer registration failed; using host-staged rendering: %s\n",
                      interopError.c_str());
 
-#if WATERFALL_HAS_CUDA
-    const std::vector<float> terrainPositions = {
-        -0.10f, 0.20f, -0.02f, 1.00f, 0.20f, -0.02f, 1.00f, 3.00f, -0.02f,
-        -0.10f, 0.20f, -0.02f, 1.00f, 3.00f, -0.02f, -0.10f, 3.00f, -0.02f,
-        1.00f, 0.00f, -0.02f, 4.00f, 0.00f, -0.02f, 4.00f, 0.20f, -0.02f,
-        1.00f, 0.00f, -0.02f, 4.00f, 0.20f, -0.02f, 1.00f, 0.20f, -0.02f,
-    };
-    glBindVertexArray(vao);
-    glBindBuffer(GL_ARRAY_BUFFER, terrainBuffer);
-    glBufferData(GL_ARRAY_BUFFER, terrainPositions.size() * sizeof(float),
-                 terrainPositions.data(), GL_STATIC_DRAW);
-    terrainIndexCount = static_cast<int>(terrainPositions.size() / 3);
-#else
     const SceneMesh sceneMesh = Scene{}.renderMesh();
     std::vector<float> terrainPositions;
     std::vector<float> terrainNormals;
@@ -425,7 +371,6 @@ bool Renderer::initialize(GpuContext& gpuContext, const Params& params,
     GLfloat lineWidthRange[2] = {1.0f, 1.0f};
     glGetFloatv(GL_ALIASED_LINE_WIDTH_RANGE, lineWidthRange);
     axisLineWidth = std::clamp(2.0f, lineWidthRange[0], lineWidthRange[1]);
-#endif
     return true;
 }
 
@@ -437,7 +382,6 @@ bool Renderer::upload(const SimulationView& view, std::string& error) {
                                      "Spray", error))
         return false;
 
-#if !WATERFALL_HAS_CUDA
     struct CloudCell {
         std::array<float, 4> values;
         float viewDepth;
@@ -485,25 +429,6 @@ bool Renderer::upload(const SimulationView& view, std::string& error) {
     for (const CloudCell& cell : cloudCells)
         cloudPositions.insert(cloudPositions.end(), cell.values.begin(),
                               cell.values.end());
-#else
-    cloudPositions.clear();
-    cloudPositions.reserve(view.cloudDensity.length * 3);
-    if (view.cloudDensity.memorySpace == MemorySpace::Host &&
-        view.cloudDensity.data) {
-        for (int k = 0; k < view.cloudNz; ++k)
-            for (int j = 0; j < view.cloudNy; ++j)
-                for (int i = 0; i < view.cloudNx; ++i) {
-                    const float density = view.cloudDensity.data[
-                        i + view.cloudNx * (j + view.cloudNy * k)];
-                    if (density > 0.001f)
-                        cloudPositions.insert(
-                            cloudPositions.end(),
-                            {(i + 0.5f) * static_cast<float>(view.cloudSpacing),
-                             (j + 0.5f) * static_cast<float>(view.cloudSpacing),
-                             (k + 0.5f) * static_cast<float>(view.cloudSpacing)});
-                }
-    }
-#endif
 
     if (!waterBuffer.upload(view.waterPositions, error) ||
         !sprayBuffer.upload(view.sprayPositions, error))
@@ -520,12 +445,9 @@ void Renderer::draw(const SimulationView& view, int framebufferWidth,
     glViewport(0, 0, framebufferWidth, framebufferHeight);
     glClearColor(0.04f, 0.055f, 0.08f, 1.0f);
     glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
-#if !WATERFALL_HAS_CUDA
     glEnable(GL_DEPTH_TEST);
-#endif
     glEnable(GL_PROGRAM_POINT_SIZE);
     glUseProgram(program);
-#if !WATERFALL_HAS_CUDA
     glUniform1i(cloudModeLocation, GL_FALSE);
     const Matrix4 viewProjection = multiply(
         perspective(static_cast<float>(framebufferWidth) /
@@ -537,16 +459,8 @@ void Renderer::draw(const SimulationView& view, int framebufferWidth,
         pointScaleLocation,
         static_cast<float>(framebufferHeight) /
             (2.0f * std::tan(45.0f * 0.5f * 3.14159265f / 180.0f)));
-#endif
 
     glBindVertexArray(vao);
-#if WATERFALL_HAS_CUDA
-    glBindBuffer(GL_ARRAY_BUFFER, terrainBuffer);
-    glEnableVertexAttribArray(0);
-    glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, 0, nullptr);
-    glUniform4f(tintLocation, 0.42f, 0.38f, 0.32f, 1.0f);
-    glDrawArrays(GL_TRIANGLES, 0, terrainIndexCount);
-#else
     glEnableVertexAttribArray(0);
     glBindBuffer(GL_ARRAY_BUFFER, terrainBuffer);
     glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, 0, nullptr);
@@ -573,9 +487,7 @@ void Renderer::draw(const SimulationView& view, int framebufferWidth,
     glDrawArrays(GL_LINES, 2, 2);
     glUniform4f(tintLocation, 0.25f, 0.55f, 1.00f, 1.0f);
     glDrawArrays(GL_LINES, 4, 2);
-#endif
 
-#if !WATERFALL_HAS_CUDA
     drawArrays(vao, sprayBuffer, static_cast<GLsizei>(view.sprayCount), program,
                tintLocation, particleShapeLocation, particleDiameterLocation,
                0.45f, 0.88f, 1.0f, 0.014f);
@@ -587,18 +499,6 @@ void Renderer::draw(const SimulationView& view, int framebufferWidth,
               tintLocation, cloudModeLocation, particleShapeLocation,
               particleDiameterLocation,
               static_cast<float>(view.cloudSpacing) * 1.2f);
-#else
-    drawArrays(vao, cloudBuffer,
-               static_cast<GLsizei>(cloudPositions.size() / 3), program,
-               tintLocation, particleShapeLocation, particleDiameterLocation,
-               0.55f, 0.75f, 1.0f);
-    drawArrays(vao, sprayBuffer, static_cast<GLsizei>(view.sprayCount), program,
-               tintLocation, particleShapeLocation, particleDiameterLocation,
-               0.45f, 0.88f, 1.0f, 0.014f);
-    drawArrays(vao, waterBuffer, static_cast<GLsizei>(view.waterCount), program,
-               tintLocation, particleShapeLocation, particleDiameterLocation,
-               0.06f, 0.38f, 1.0f, 0.038f);
-#endif
 }
 
 bool Renderer::shutdown(std::string& error) {
@@ -641,17 +541,12 @@ bool Renderer::usesDeviceViews() const {
 }
 
 void Renderer::zoom(float offset) {
-#if !WATERFALL_HAS_CUDA
     camera.distance = std::clamp(
         camera.distance * std::exp(-offset * 0.12f), 2.2f, 30.0f);
-#else
-    (void)offset;
-#endif
 }
 
 void Renderer::updateCameraInput(GLFWwindow* window, int framebufferHeight,
                                  bool captureMouse) {
-#if !WATERFALL_HAS_CUDA
     static double previousX = 0.0;
     static double previousY = 0.0;
     static bool hasPreviousCursor = false;
@@ -695,9 +590,4 @@ void Renderer::updateCameraInput(GLFWwindow* window, int framebufferHeight,
                 static_cast<float>(-deltaX) * scale * right[axis] +
                 static_cast<float>(deltaY) * scale * up[axis];
     }
-#else
-    (void)window;
-    (void)framebufferHeight;
-    (void)captureMouse;
-#endif
 }

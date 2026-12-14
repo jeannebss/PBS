@@ -240,8 +240,9 @@ reproduce the documented comparison scenarios.
 ## 3D rendering chapters
 
 The CPU renderer now shows the shared finite scene and water/spray in 3D; Sprint
-13 adds a cell-based cloud view. The CUDA renderer remains on its projected 2D
-path until Sprint 14. The work is organized into three ordered chapters:
+13 adds a cell-based cloud view. Since Sprint 14 the CUDA executable uses the
+same 3D renderer and shared scene geometry. The work is organized into three
+ordered chapters:
 establish the shared scene first, complete and validate the Eigen-only renderer
 second, then bring CUDA into the same rendering path. This is **seven
 additional sprints**: two for the scene, three for Eigen-only rendering, and two
@@ -298,9 +299,9 @@ At Sprint 10 completion, the measured 300-step Eigen output matched the Sprint
 fix changes the 300-step trajectory. The current result from
 `./build/waterfall_baseline 300` is water_count=1350, spray_count=20000,
 centroid=0.778157747,2.815752031,0.775029453, max_speed=5.502076628 and
-cloud_density_total=28263476.083647456. CUDA retains its pre-existing analytic
-scene approximation; matching it to the finite CPU geometry is scheduled for
-Sprint 14.
+cloud_density_total=28263476.083647456. CUDA retained its pre-existing analytic
+scene approximation until Sprint 14, which replaced it with the shared finite
+scene geometry; the 300-step Eigen result above is unchanged by that move.
 
 ### Chapter 2 — Eigen-only 3D rendering (3 sprints)
 
@@ -377,18 +378,35 @@ without maintaining a separate CUDA-only renderer.
 
 **Goal:** Make the CUDA executable use the accepted Eigen 3D rendering path.
 
-- [ ] Adapt CUDA particle and cloud views to the 3D renderer's data contract,
+- [x] Adapt CUDA particle and cloud views to the 3D renderer's data contract,
   preserving correct host/device memory-space handling.
-- [ ] Update CUDA scene collision behavior to match the shared finite 3D scene.
-- [ ] Retain CUDA/OpenGL interop where available and the checked host-staging
+- [x] Update CUDA scene collision behavior to match the shared finite 3D scene.
+- [x] Retain CUDA/OpenGL interop where available and the checked host-staging
   fallback where it is not.
 - [ ] Verify camera, terrain, water, spray and cloud behavior against the
   Eigen renderer on deterministic scenarios.
-- [ ] Keep the CPU executable free of CUDA runtime dependencies.
+- [x] Keep the CPU executable free of CUDA runtime dependencies.
 
 **Acceptance:** The CUDA executable renders the complete 3D scene through the
 shared renderer, handles device and host views safely, and matches the
 documented Eigen scene behavior within explicit tolerances.
+
+The renderer's CUDA-only projected 2D path was removed: `render/` and the
+camera/scroll handling in `app/` no longer branch on the backend, so both
+executables compile one 3D renderer. The CUDA views already matched its
+contract (packed `xyz` particle arrays, device- or host-resident, and a
+host-staged cloud density grid). The scene geometry, signed-distance function
+and collision queries moved into `sim/SceneGeometry.h`, a single host/device
+definition that the CPU `Scene` instantiates in `double` and the CUDA backend in
+`float`; the CUDA backend's separate analytic scene approximation was deleted.
+`waterfall_cuda_check` now compares CPU and CUDA scene collisions on 484,000
+points and 200,000 swept segments (tolerances and results in
+`ARCHITECTURE.md`); all existing CPU/CUDA comparisons still pass, and the
+300-step Eigen baseline is unchanged. Deterministic simulation inputs were
+compared headlessly; camera, terrain, water, spray and cloud behavior in the
+interactive CUDA window still needs manual verification on a display host
+(a short launch on the Windows/RTX development host rendered the 3D scene with
+CUDA/OpenGL interop).
 
 #### Sprint 15 — Validate and tune CUDA 3D rendering
 

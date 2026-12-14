@@ -5,9 +5,12 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdint>
 #include <cstdlib>
 #include <iostream>
+#include <limits>
 #include <stdexcept>
+#include <vector>
 
 namespace {
 
@@ -175,11 +178,122 @@ void compareCloudFields(const SimulationView& reference,
               << "cloud_velocity_tolerance=" << cloudVelocityTolerance << '\n';
 }
 
+// Compares the CUDA device scene query with the shared CPU scene on a dense
+// point sweep and on deterministic pseudo-random swept segments, covering the
+// terrain, the rock and the finite scene bounds.
+void compareSceneCollisions(const Scene& scene) {
+    constexpr double kDistanceTolerance = 1.0e-4;
+    constexpr double kClearance = 1.0e-3;
+    constexpr double kClosestTolerance = 2.0e-3;
+    constexpr double kNormalAlignment = 0.99;
+    const Vec3 lower{-0.2, -0.2, -0.2};
+    const Vec3 upper{4.2, 3.3, 1.8};
+
+    std::vector<SceneCollisionQuery> queries;
+    // Point sweep, offset so samples do not sit exactly on scene planes.
+    constexpr double kSweepStep = 0.04;
+    for (double z = lower.z() + 0.0123; z <= upper.z(); z += kSweepStep)
+        for (double y = lower.y() + 0.0071; y <= upper.y(); y += kSweepStep)
+            for (double x = lower.x() + 0.0097; x <= upper.x(); x += kSweepStep)
+                queries.push_back({Vec3{x, y, z}, Vec3{x, y, z}});
+    const std::size_t pointCount = queries.size();
+
+    // Swept segments up to 0.5 long, from a fixed-seed generator.
+    std::uint64_t state = 0x9e3779b97f4a7c15ull;
+    const auto uniform = [&state](double minimum, double maximum) {
+        state = state * 6364136223846793005ull + 1442695040888963407ull;
+        const double unit =
+            static_cast<double>(state >> 11) * (1.0 / 9007199254740992.0);
+        return minimum + (maximum - minimum) * unit;
+    };
+    constexpr std::size_t kSegmentCount = 200000;
+    for (std::size_t i = 0; i < kSegmentCount; ++i) {
+        const Vec3 from{uniform(lower.x(), upper.x()),
+                        uniform(lower.y(), upper.y()),
+                        uniform(lower.z(), upper.z())};
+        const Vec3 offset{uniform(-0.5, 0.5), uniform(-0.5, 0.5),
+                          uniform(-0.5, 0.5)};
+        queries.push_back({from, from + offset});
+    }
+
+    const std::vector<SceneCollisionResult> device =
+        queryDeviceSceneCollisions(queries);
+    require(device.size() == queries.size(),
+            "CUDA scene query returned the wrong number of results");
+
+    const auto minimumClearance = [&scene](const SceneCollisionQuery& query) {
+        constexpr int kSamples = 256;
+        double clearance = std::numeric_limits<double>::infinity();
+        for (int sample = 0; sample <= kSamples; ++sample) {
+            const double t = static_cast<double>(sample) / kSamples;
+            clearance = std::min(
+                clearance,
+                std::abs(scene.signedDistance(
+                    query.from + (query.to - query.from) * t)));
+        }
+        return clearance;
+    };
+
+    double maximumDistanceError = 0.0;
+    double maximumClosestError = 0.0;
+    double minimumNormalAlignment = 1.0;
+    std::size_t hits = 0;
+    std::size_t grazingSkipped = 0;
+    for (std::size_t i = 0; i < queries.size(); ++i) {
+        const SceneCollisionQuery& query = queries[i];
+        const SceneCollisionResult& gpu = device[i];
+        const double cpuDistance = scene.signedDistance(query.to);
+        maximumDistanceError = std::max(
+            maximumDistanceError, std::abs(cpuDistance - gpu.signedDistance));
+
+        Vec3 closest;
+        Vec3 normal;
+        const bool cpuHit =
+            scene.segmentIntersectsSolid(query.from, query.to, closest,
+                                         normal) ||
+            scene.insideSolid(query.to, closest, normal);
+        // Grazing contacts within float resolution of a surface may resolve
+        // either way; everything with clear separation must agree exactly.
+        const bool grazing = i < pointCount
+                                 ? std::abs(cpuDistance) < kClearance
+                                 : minimumClearance(query) < kClearance;
+        if (cpuHit != gpu.hit) {
+            require(grazing,
+                    "CPU/CUDA scene collision disagree away from a surface");
+            ++grazingSkipped;
+            continue;
+        }
+        if (!cpuHit || grazing)
+            continue;
+        ++hits;
+        maximumClosestError =
+            std::max(maximumClosestError, (closest - gpu.closest).norm());
+        minimumNormalAlignment =
+            std::min(minimumNormalAlignment, normal.dot(gpu.normal));
+    }
+    require(maximumDistanceError <= kDistanceTolerance,
+            "CPU/CUDA scene signed distance exceeded tolerance");
+    require(hits > 0, "scene collision comparison produced no contacts");
+    std::cout << "scenario=scene-collision\n"
+              << "points=" << pointCount << '\n'
+              << "segments=" << kSegmentCount << '\n'
+              << "contacts=" << hits << '\n'
+              << "grazing_disagreements=" << grazingSkipped << '\n'
+              << "max_signed_distance_error=" << maximumDistanceError << '\n'
+              << "max_closest_error=" << maximumClosestError << '\n'
+              << "min_normal_alignment=" << minimumNormalAlignment << '\n';
+    require(maximumClosestError <= kClosestTolerance,
+            "CPU/CUDA scene collision projection exceeded tolerance");
+    require(minimumNormalAlignment >= kNormalAlignment,
+            "CPU/CUDA scene collision normals disagree");
+}
+
 } // namespace
 
 int main() {
     try {
         const Scene scene;
+        compareSceneCollisions(scene);
         constexpr double positionTolerance = 5.0e-3;
         constexpr double velocityTolerance = 5.0e-2;
         auto compare = [&](const Params& params, int steps, const char* name) {

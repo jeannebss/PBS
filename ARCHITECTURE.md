@@ -36,10 +36,10 @@ the two backends are numerically identical.
 Sprint 1 replaces the previous embedded viewer with a direct GLFW/OpenGL 3.3
 application. The window and ImGui controls own the frame loop, while the
 Eigen-backed simulation packs particle positions into `xyz` float arrays
-before upload. The CPU application now renders the shared finite scene mesh
-with a perspective orbit camera, water and spray sphere impostors, and
-density-based transparent cloud cells. CUDA retains its existing projected 2D
-scene path and analytic scene approximation until Sprint 14.
+before upload. Both executables render the shared finite scene mesh through
+one renderer, with a perspective orbit camera, water and spray sphere
+impostors, and density-based transparent cloud cells. Both backends collide
+against the same shared scene geometry (`sim/SceneGeometry.h`).
 
 ## Sprint 2 implementation audit
 
@@ -106,7 +106,8 @@ src/
     ├─ SimulationBackend.h        interface + factory declaration
     ├─ Types.h                    SimulationView, FloatArrayView, MemorySpace
     ├─ Params.h                   shared parameters, constants, CFL estimate
-    ├─ Scene.h                    shared scene dimensions and geometry parameters
+    ├─ Scene.h                    host scene facade: bounds, queries, render mesh
+    ├─ SceneGeometry.h            scene dimensions, SDF and collision queries (host + device)
     ├─ HostDevice.h               host/device annotation macros
     ├─ Simulation.h / Simulation.cpp   facade: owns Params + Scene + backend
     └─ backends/
@@ -123,7 +124,6 @@ src/
                 ├─ CompactKernels.*
                 ├─ SprayKernels.*
                 ├─ GridKernels.*
-                ├─ SceneSDF.cuh
                 └─ CudaCommon.cuh
 ```
 
@@ -174,7 +174,7 @@ compile without `nvcc`.
 | `src/sim/SimDevice.cu` | `src/sim/backends/cuda/SimDevice.cu` |
 | `src/sim/CudaBackendFactory.cpp` | `src/sim/backends/cuda/CudaBackendFactory.cpp` |
 | `src/sim/cuda/*` | `src/sim/backends/cuda/kernels/*` |
-| `src/sim/SimulationBackend.h`, `Types.h`, `Params.h`, `Scene.h`, `HostDevice.h`, `Simulation.*` | unchanged |
+| `src/sim/SimulationBackend.h`, `Types.h`, `Params.h`, `Scene.h`, `SceneGeometry.h`, `HostDevice.h`, `Simulation.*` | unchanged |
 
 When the move happens, `CMakeLists.txt` needs one library per backend folder.
 Only the executables link a factory.
@@ -230,23 +230,32 @@ The shared scene uses world axes `x` for horizontal flow, `y` for height and
 `[0,4] x [0,3] x [0,1.6]`. `Scene::renderMesh()` returns an owned triangle mesh:
 world-space `positions`, per-vertex `normals`, and 32-bit triangle `indices`.
 The mesh contains the default basin/cliff terrain and the elliptical rock
-obstacle; callers own the returned vectors. The CPU renderer uploads this mesh
+obstacle; callers own the returned vectors. The renderer uploads this mesh
 and its normals and draws it with indexed triangles and depth testing.
 
-The Eigen application's initial camera targets `(2, 1.5, 0.8)` with yaw
+The application's initial camera (both executables) targets `(2, 1.5, 0.8)` with yaw
 `0.8` radians, pitch `0.4` radians and distance `8`. Its 45-degree perspective
 projection updates with framebuffer aspect ratio. Left-drag orbits,
 right-drag pans and the wheel zooms (distance clamped to `[2.2, 30]`). World
 axes are `x` red, `y` green and `z` blue; terrain uses ambient-plus-directional
 diffuse lighting.
 
-The CPU collision query uses the same finite terrain profile and rock shape,
+The collision query uses the same finite terrain profile and rock shape,
 extruded only across the scene's z bounds. It returns no terrain or rock
 collision outside the finite x/y/z geometry bounds; the simulation's existing
-box-boundary handling remains responsible for particle confinement. The
-CUDA backend still uses its own analytic scene approximation and has not yet
-been updated to match these finite CPU collision shapes; that follow-up belongs
-to Sprint 14.
+box-boundary handling remains responsible for particle confinement.
+
+**One scene definition for both backends.** `sim/SceneGeometry.h` is the single
+definition of the scene dimensions, the signed-distance function (terrain
+profile polygon and rock ellipse, both extruded across the scene depth), the
+finite-difference normal/projection query (`insideSolid`) and the swept
+segment query (`segmentIntersectsSolid`). Its functions are templates over the
+scalar type, annotated with `WATERFALL_HD` from `sim/HostDevice.h`, and use
+only plain scalars and arrays. `Scene` (`sim/Scene.cpp`) instantiates them with
+`double` and also builds its render mesh from the same constants; the CUDA
+backend instantiates them with `float` in device code through thin `float3`
+wrappers. There is no backend-specific copy of the scene. The CUDA backend
+also exposes `queryDeviceSceneCollisions` for the comparison tool only.
 
 ### 3.5 What an implementation must guarantee
 
@@ -406,10 +415,9 @@ sequenceDiagram
 3. `SimulationBackend::step` updates backend state.
 4. `Simulation::view` returns non-owning host or device arrays.
 5. `Renderer` uploads host arrays with OpenGL or synchronously maps and copies
-   device arrays into registered GL buffers. The CPU path draws opaque terrain,
-   water and spray before back-to-front transparent cloud cells; CUDA retains
-   its existing 2D draw order. All views are consumed before another step or
-   reset.
+   device arrays into registered GL buffers. Both executables draw opaque
+   terrain, water and spray before back-to-front transparent cloud cells. All
+   views are consumed before another step or reset.
 6. `App::run()` renders ImGui and swaps the GLFW buffers.
 
 **Upload paths**
@@ -476,7 +484,9 @@ standard vectors with Eigen intermediates.
 
 `App::run()` keeps application controls and frame orchestration in
 `src/app/App.cpp`; GLFW/OpenGL drawing and camera handling live in
-`src/render/Renderer.cpp`. The CPU renderer uses `Scene::renderMesh()` for the
+`src/render/Renderer.cpp`. The renderer has no backend-specific branches; the
+CPU and CUDA executables compile the same rendering code and differ only in the
+memory space of the views they receive. It uses `Scene::renderMesh()` for the
 3D terrain and rock geometry. Water and spray use depth-tested, circular point
 sprites with sphere-style diffuse shading. Their world-space diameters are
 projected to pixels using the current camera depth and framebuffer height, with
@@ -487,8 +497,11 @@ over opaque terrain, water and spray while depth testing remains enabled and
 depth writes are disabled for the cloud pass. This cell-sprite view is not a
 continuous volumetric reconstruction. Before upload or draw, water and spray
 view lengths are checked against three floats per reported particle, and draw
-counts are bounded by OpenGL's `GLsizei` limit. The CPU rendering path consumes
-only the backend-neutral host `SimulationView`.
+counts are bounded by OpenGL's `GLsizei` limit. The renderer consumes only the
+backend-neutral `SimulationView`: water and spray positions are uploaded from
+host memory or, in the CUDA executable, copied device-to-GL through interop;
+cloud density is always a host array because occupied cells are selected and
+depth-sorted on the host.
 
 ### Graphics/compute boundary
 
@@ -506,7 +519,9 @@ only the backend-neutral host `SimulationView`.
   ([section 3](#3-the-backend-interface)).
 - `Params.h`: shared parameters, physical constants, kernel coefficients and
   the CFL timestep estimate.
-- `Scene.h`: shared scene dimensions and analytic geometry parameters.
+- `Scene.h`: host scene facade (bounds, collision queries, render mesh).
+- `SceneGeometry.h`: the single host/device definition of the scene dimensions,
+  signed-distance function and collision queries used by both backends.
 - `HostDevice.h`: host/device annotation macros used by shared parameter and
   scene helpers.
 - `Simulation.*`: facade that owns `Params`, `Scene` and the backend.
@@ -540,8 +555,19 @@ implementation, not an emulation of the CUDA kernels.
   advection and pressure projection, and stages renderer views.
 - `CudaBackendFactory.cpp` supplies the factory linked into `waterfall_cuda`.
 - `tools/cuda_water_check.cpp` is built as `waterfall_cuda_check` and checks
-  finite values, particle counts, speed limits and CPU/CUDA water and spray
-  agreement.
+  CPU/CUDA scene collision agreement, finite values, particle counts, speed
+  limits and CPU/CUDA water and spray agreement.
+
+The scene collision comparison evaluates the device query and the CPU `Scene`
+on 484,000 points of a 0.04-spaced sweep over `[-0.2,4.2] x [-0.2,3.3] x
+[-0.2,1.8]` (terrain, rock, finite depth faces and the region outside the scene)
+and on 200,000 fixed-seed swept segments up to 0.5 long. Signed distances must
+agree within `1e-4`; collision outcomes must agree wherever the CPU clearance
+from a surface is at least `1e-3`; and for agreeing contacts, projected points
+must agree within `2e-3` and normals to a dot product of at least `0.99`.
+Measured: 123,256 contacts, 0 grazing disagreements, maximum signed-distance
+difference `5.7e-7`, maximum contact-point difference `2.6e-4`, minimum normal
+alignment `1.0` (rounded).
 
 The deterministic water comparison uses maximum absolute position tolerance
 `5e-3` and maximum absolute velocity tolerance `5e-2`. The check runner requires
@@ -566,7 +592,6 @@ large-grid performance validation.
 | `CompactKernels` | Removes basin particles and expires spray without leaving holes in the active arrays |
 | `SprayKernels` | Creates and integrates droplets |
 | `GridKernels` | Splats droplets into the cloud; advances velocity and density; enforces boundaries; projects velocity |
-| `SceneSDF.cuh` | Device-side signed-distance and collision code |
 | `CudaCommon.cuh` | Grid state, interpolation, indexing and utilities for grid kernels |
 
 Water, spray and cloud simulation arrays stay on the device while simulating;

@@ -1,9 +1,9 @@
 # Waterfall
 
 Waterfall is a fluid, spray and cloud simulation with separate Eigen/CPU and
-CUDA backends. The CPU/Eigen OpenGL viewer renders the simulation in a
-navigable 3D scene. The CUDA viewer remains a side-on 2D projection until its
-3D rendering work in Sprint 14.
+CUDA backends. Both executables share one OpenGL renderer that shows the
+simulation in a navigable 3D scene, and both backends collide against the same
+shared scene geometry (`src/sim/SceneGeometry.h`).
 
 ## Supported development platform
 
@@ -57,14 +57,15 @@ working X11 or Wayland session and an OpenGL 3.3 driver.
 
 ## Rendering
 
-The CPU renderer visualizes occupied cloud-grid cells as soft-edged,
+The renderer, used unchanged by both executables, visualizes occupied
+cloud-grid cells as soft-edged,
 translucent point sprites. Cells are sorted back-to-front and depth-tested
 against the opaque terrain, water and spray. This is a cell-based cloud
 visualization, not volumetric ray marching; water and spray are also
 particle-based sphere impostors rather than continuous surfaces.
 
-On a host with a supported NVIDIA GPU and driver, run the headless simulation,
-cloud and device-view checks with:
+On a host with a supported NVIDIA GPU and driver, run the headless scene
+collision, simulation, cloud and device-view checks with:
 
 ```bash
 ./run-waterfall.sh ./build-cuda-container/build/waterfall_cuda_check

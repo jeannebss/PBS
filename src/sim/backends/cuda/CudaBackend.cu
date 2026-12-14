@@ -1,4 +1,6 @@
 #include "sim/backends/cuda/CudaBackend.h"
+#include "sim/Scene.h"
+#include "sim/SceneGeometry.h"
 
 #include <cuda_runtime.h>
 #include <cub/device/device_reduce.cuh>
@@ -21,7 +23,6 @@ namespace {
 constexpr int kBlockSize = 128;
 constexpr float kPi = 3.14159265358979323846f;
 constexpr double kPiDouble = 3.14159265358979323846;
-constexpr float kSdfEpsilon = 1.0e-4f;
 
 struct Particle {
     float x, y, z;
@@ -54,7 +55,6 @@ struct DeviceParams {
     float spacing, flowX, flowY, flowZ;
     float flowVelocityX, flowVelocityY, flowVelocityZ;
     float inletLength, flowColumnGap, prefillLength;
-    float rockCenterX, rockCenterY, rockRadiusX, rockRadiusY;
     int dim, flowParticleNumber, flowWidthNumber, maxParticles;
     int cellsX, cellsY, cellsZ;
     int cloudNx, cloudNy, cloudNz, maxSpray;
@@ -101,57 +101,38 @@ __device__ float3 velocityOf(const Particle& p) {
     return make_float3(p.vx, p.vy, p.vz);
 }
 
-__device__ float basinFloorSdf(float3 p) {
-    return p.y - 0.2f;
+// Scene collision: thin float3 wrappers over the shared scene geometry in
+// sim/SceneGeometry.h, the same functions the CPU scene uses.
+__device__ float sceneSdf(float3 p, const DeviceParams&) {
+    return SceneGeometry::signedDistance(p.x, p.y, p.z);
 }
 
-__device__ float cliffSdf(float3 p) {
-    const float qx = fabsf(p.x - 0.5f) - 0.5f;
-    const float qy = fabsf(p.y - 1.6f) - 1.4f;
-    const float ox = fmaxf(qx, 0.0f);
-    const float oy = fmaxf(qy, 0.0f);
-    return sqrtf(ox * ox + oy * oy) + fminf(fmaxf(qx, qy), 0.0f);
-}
-
-__device__ float rockSdf(float3 p, const DeviceParams& params) {
-    const float dx = (p.x - params.rockCenterX) / params.rockRadiusX;
-    const float dy = (p.y - params.rockCenterY) / params.rockRadiusY;
-    return (sqrtf(dx * dx + dy * dy) - 1.0f) *
-           fminf(params.rockRadiusX, params.rockRadiusY);
-}
-
-__device__ float sceneSdf(float3 p, const DeviceParams& params) {
-    return fminf(fminf(basinFloorSdf(p), cliffSdf(p)),
-                 rockSdf(p, params));
-}
-
-__device__ bool insideSolid(float3 p, const DeviceParams& params,
+__device__ bool insideSolid(float3 p, const DeviceParams&,
                             float3& closest, float3& normal) {
-    const float distance = sceneSdf(p, params);
-    if (distance >= 0.0f)
+    const float point[3] = {p.x, p.y, p.z};
+    float closestValues[3];
+    float normalValues[3];
+    if (!SceneGeometry::insideSolid(point, closestValues, normalValues))
         return false;
-
-    const float3 dx = make_float3(kSdfEpsilon, 0.0f, 0.0f);
-    const float3 dy = make_float3(0.0f, kSdfEpsilon, 0.0f);
-    const float3 dz = make_float3(0.0f, 0.0f, kSdfEpsilon);
-    float3 gradient = make_float3(
-        (sceneSdf(add3(p, dx), params) - sceneSdf(sub3(p, dx), params)) /
-            (2.0f * kSdfEpsilon),
-        (sceneSdf(add3(p, dy), params) - sceneSdf(sub3(p, dy), params)) /
-            (2.0f * kSdfEpsilon),
-        (sceneSdf(add3(p, dz), params) - sceneSdf(sub3(p, dz), params)) /
-            (2.0f * kSdfEpsilon));
-    const float gradientLength = length3(gradient);
-    normal = gradientLength > 1.0e-12f
-                 ? mul3(gradient, 1.0f / gradientLength)
-                 : make_float3(0.0f, 1.0f, 0.0f);
-    closest = sub3(p, mul3(normal, distance));
+    closest = make_float3(closestValues[0], closestValues[1], closestValues[2]);
+    normal = make_float3(normalValues[0], normalValues[1], normalValues[2]);
     return true;
 }
 
 __device__ bool segmentIntersectsSolid(float3 from, float3 to,
-                                       const DeviceParams& params,
-                                       float3& closest, float3& normal);
+                                       const DeviceParams&,
+                                       float3& closest, float3& normal) {
+    const float start[3] = {from.x, from.y, from.z};
+    const float end[3] = {to.x, to.y, to.z};
+    float closestValues[3];
+    float normalValues[3];
+    if (!SceneGeometry::segmentIntersectsSolid(start, end, closestValues,
+                                               normalValues))
+        return false;
+    closest = make_float3(closestValues[0], closestValues[1], closestValues[2]);
+    normal = make_float3(normalValues[0], normalValues[1], normalValues[2]);
+    return true;
+}
 
 __device__ int linearCell(int x, int y, int z, const DeviceParams& params) {
     return x + params.cellsX * (y + params.cellsY * z);
@@ -941,45 +922,6 @@ __global__ void packSprayView(const SprayParticle* particles, int count,
     positions[offset + 2] = particle.z;
 }
 
-__device__ bool segmentIntersectsSolid(float3 from, float3 to,
-                                       const DeviceParams& params,
-                                       float3& closest, float3& normal) {
-    float3 ignoredClosest, ignoredNormal;
-    const float distance = length3(sub3(to, from));
-    const float startDistance = sceneSdf(from, params);
-    if (startDistance < 0.0f)
-        return insideSolid(from, params, closest, normal);
-    if (startDistance >= distance)
-        return false;
-
-    const int samples =
-        max(32, static_cast<int>(ceilf(distance / 0.05f)));
-    float previousT = 0.0f;
-    for (int sample = 1; sample <= samples; ++sample) {
-        const float t = static_cast<float>(sample) / samples;
-        const float3 point = add3(from, mul3(sub3(to, from), t));
-        if (!insideSolid(point, params, ignoredClosest, ignoredNormal)) {
-            previousT = t;
-            continue;
-        }
-
-        float outsideT = previousT;
-        float insideT = t;
-        for (int iteration = 0; iteration < 20; ++iteration) {
-            const float midpointT = (outsideT + insideT) * 0.5f;
-            const float3 midpoint =
-                add3(from, mul3(sub3(to, from), midpointT));
-            if (insideSolid(midpoint, params, ignoredClosest, ignoredNormal))
-                insideT = midpointT;
-            else
-                outsideT = midpointT;
-        }
-        const float3 inside = add3(from, mul3(sub3(to, from), insideT));
-        return insideSolid(inside, params, closest, normal);
-    }
-    return false;
-}
-
 __global__ void integrateSpray(SprayParticle* spray, int count,
                                const double* velocityX,
                                const double* velocityY,
@@ -1050,6 +992,32 @@ __global__ void integrateSpray(SprayParticle* spray, int count,
     particle.vx = velocityFloat.x;
     particle.vy = velocityFloat.y;
     particle.vz = velocityFloat.z;
+}
+
+struct DeviceSceneQuery {
+    float3 from, to;
+};
+
+struct DeviceSceneResult {
+    float signedDistance;
+    int hit;
+    float3 closest, normal;
+};
+
+// Same composite query as integrateAndCollide and integrateSpray.
+__global__ void querySceneCollisions(const DeviceSceneQuery* queries,
+                                     DeviceSceneResult* results, int count,
+                                     DeviceParams params) {
+    const int i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i >= count)
+        return;
+    const DeviceSceneQuery query = queries[i];
+    DeviceSceneResult result{};
+    result.signedDistance = sceneSdf(query.to, params);
+    result.hit = segmentIntersectsSolid(query.from, query.to, params,
+                                        result.closest, result.normal) ||
+                 insideSolid(query.to, params, result.closest, result.normal);
+    results[i] = result;
 }
 
 __global__ void markSprayToKeep(const SprayParticle* spray, int count,
@@ -1137,10 +1105,6 @@ DeviceParams makeDeviceParams(const Params& p, int cellsX, int cellsY,
     d.inletLength = static_cast<float>(p.flowInletLength);
     d.flowColumnGap = static_cast<float>(p.flowColumnGap);
     d.prefillLength = static_cast<float>(p.flowPrefillLength);
-    d.rockCenterX = 2.2f;
-    d.rockCenterY = 0.55f;
-    d.rockRadiusX = 0.45f;
-    d.rockRadiusY = 0.35f;
     d.dim = p.dim;
     d.flowParticleNumber = p.flowParticleNumber;
     d.flowWidthNumber = p.flowWidthNumber;
@@ -2175,4 +2139,61 @@ SimulationView CudaBackend::view(MemorySpace preferredMemorySpace) const {
     result.cloudNz = impl->params.nz;
     result.cloudSpacing = impl->params.gridH;
     return result;
+}
+
+std::vector<SceneCollisionResult> queryDeviceSceneCollisions(
+    const std::vector<SceneCollisionQuery>& queries) {
+    std::vector<SceneCollisionResult> results(queries.size());
+    if (queries.empty())
+        return results;
+    const int count = static_cast<int>(queries.size());
+    std::vector<DeviceSceneQuery> hostQueries(queries.size());
+    const auto toFloat3 = [](const Vec3& value) {
+        return make_float3(static_cast<float>(value.x()),
+                           static_cast<float>(value.y()),
+                           static_cast<float>(value.z()));
+    };
+    for (std::size_t i = 0; i < queries.size(); ++i)
+        hostQueries[i] = {toFloat3(queries[i].from), toFloat3(queries[i].to)};
+
+    DeviceSceneQuery* deviceQueries = nullptr;
+    DeviceSceneResult* deviceResults = nullptr;
+    std::vector<DeviceSceneResult> hostResults(queries.size());
+    try {
+        checkCuda(cudaMalloc(&deviceQueries,
+                             hostQueries.size() * sizeof(DeviceSceneQuery)),
+                  "Allocate scene queries");
+        checkCuda(cudaMalloc(&deviceResults,
+                             hostResults.size() * sizeof(DeviceSceneResult)),
+                  "Allocate scene query results");
+        checkCuda(cudaMemcpy(deviceQueries, hostQueries.data(),
+                             hostQueries.size() * sizeof(DeviceSceneQuery),
+                             cudaMemcpyHostToDevice),
+                  "Upload scene queries");
+        querySceneCollisions<<<(count + kBlockSize - 1) / kBlockSize,
+                               kBlockSize>>>(deviceQueries, deviceResults,
+                                             count, DeviceParams{});
+        checkLaunch("Query scene collisions");
+        checkCuda(cudaMemcpy(hostResults.data(), deviceResults,
+                             hostResults.size() * sizeof(DeviceSceneResult),
+                             cudaMemcpyDeviceToHost),
+                  "Download scene query results");
+    } catch (...) {
+        cudaFree(deviceQueries);
+        cudaFree(deviceResults);
+        throw;
+    }
+    checkCuda(cudaFree(deviceQueries), "Free scene queries");
+    checkCuda(cudaFree(deviceResults), "Free scene query results");
+
+    for (std::size_t i = 0; i < results.size(); ++i) {
+        const DeviceSceneResult& device = hostResults[i];
+        results[i].signedDistance = device.signedDistance;
+        results[i].hit = device.hit != 0;
+        results[i].closest = Vec3{device.closest.x, device.closest.y,
+                                  device.closest.z};
+        results[i].normal = Vec3{device.normal.x, device.normal.y,
+                                 device.normal.z};
+    }
+    return results;
 }

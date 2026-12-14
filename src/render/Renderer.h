@@ -50,7 +50,6 @@ private:
     int lightingLocation = -1;
     int pointScaleLocation = -1;
     float axisLineWidth = 1.0f;
-#if !WATERFALL_HAS_CUDA
     struct Camera {
         float target[3] = {2.0f, 1.5f, 0.8f};
         float yaw = 0.8f;
@@ -58,5 +57,4 @@ private:
         float distance = 8.0f;
     };
     Camera camera;
-#endif
 };
