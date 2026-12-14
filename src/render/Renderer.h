@@ -1,0 +1,61 @@
+#pragma once
+
+#include "gpu_context/CudaGLBuffer.h"
+#include "sim/Params.h"
+#include "sim/Types.h"
+
+#include <cstddef>
+#include <string>
+#include <vector>
+
+class GpuContext;
+struct GLFWwindow;
+
+class Renderer {
+public:
+    Renderer() = default;
+    Renderer(const Renderer&) = delete;
+    Renderer& operator=(const Renderer&) = delete;
+
+    bool initialize(GpuContext& gpuContext, const Params& params,
+                    const SimulationView& initialView,
+                    bool cudaInteropAvailable, std::string& error);
+    bool upload(const SimulationView& view, std::string& error);
+    void draw(const SimulationView& view, int framebufferWidth,
+              int framebufferHeight);
+    bool shutdown(std::string& error);
+
+    bool usesDeviceViews() const;
+    void zoom(float offset);
+    void updateCameraInput(GLFWwindow* window, int framebufferHeight,
+                           bool captureMouse);
+
+private:
+    CudaGLBuffer waterBuffer;
+    CudaGLBuffer sprayBuffer;
+    CudaGLBuffer cloudBuffer;
+    std::vector<float> cloudPositions;
+    unsigned int program = 0;
+    unsigned int vao = 0;
+    unsigned int terrainBuffer = 0;
+    unsigned int terrainNormalBuffer = 0;
+    unsigned int terrainIndexBuffer = 0;
+    unsigned int axisBuffer = 0;
+    int terrainIndexCount = 0;
+    int tintLocation = -1;
+    int particleShapeLocation = -1;
+    int particleDiameterLocation = -1;
+    int viewProjectionLocation = -1;
+    int lightingLocation = -1;
+    int pointScaleLocation = -1;
+    float axisLineWidth = 1.0f;
+#if !WATERFALL_HAS_CUDA
+    struct Camera {
+        float target[3] = {2.0f, 1.5f, 0.8f};
+        float yaw = 0.8f;
+        float pitch = 0.4f;
+        float distance = 8.0f;
+    };
+    Camera camera;
+#endif
+};

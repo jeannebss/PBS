@@ -10,6 +10,7 @@ class App {
 public:
     App();
 
+    int run();
     bool available() const;
     std::string unavailableReason() const;
     Params& params();

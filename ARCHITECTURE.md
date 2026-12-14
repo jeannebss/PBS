@@ -67,8 +67,8 @@ context layer, and a replaceable simulation backend:
 ```text
 main
  └─ App
-     ├─ Window ─────────────── GLFW, OpenGL context, input, frame capture
-     ├─ Renderer ──────────── terrain, particles, cloud, ImGui controls
+     ├─ GLFW/ImGui ────────── window lifecycle, input and application controls
+     ├─ Renderer ──────────── camera, terrain, particles and cloud
      │   └─ GpuContext/GL buffers
      └─ Simulation ────────── shared parameters and scene
          └─ SimulationBackend (interface)
@@ -96,7 +96,6 @@ src/
 │   ├─ App.h
 │   └─ App.cpp
 ├─ render/
-│   ├─ Window.h / Window.cpp
 │   ├─ RenderParams.h
 │   └─ Renderer.h / Renderer.cpp
 ├─ gpu_context/
@@ -127,17 +126,18 @@ src/
                 └─ CudaCommon.cuh
 ```
 
-This is a layout proposal, not the only valid one. The requirement behind it is
-what matters: **one folder per backend, and nothing outside a backend folder
-depends on what is inside it.** The class names `CpuBackend` and `SimDevice` can
-stay as they are; the executable is still called `waterfall_cpu`.
+The current application keeps GLFW and ImGui lifecycle in `App::run()`; a
+separate `Window` abstraction is not implemented. The requirement behind the
+layout is **one folder per backend, and nothing outside a backend folder
+depends on what is inside it.** The class names `CpuBackend` and `SimDevice`
+can stay as they are; the executable is still called `waterfall_cpu`.
 
 ### 2.2 Dependency rules
 
 ```mermaid
 flowchart TD
     main --> App
-    App --> Window
+    App --> GLFW["GLFW / ImGui lifecycle"]
     App --> Renderer
     App --> Simulation
     App --> GpuContext
@@ -315,14 +315,16 @@ Consequences:
 
 ```text
 App
- ├─ Window         (first: owns the GL context)
- ├─ GpuContext     (after Window: CUDA/GL device matching needs a current context)
- ├─ Simulation     (after GpuContext: owns the backend)
- └─ Renderer       (created only if window initialization succeeded)
+ ├─ Simulation     (App member; owns the backend)
+ └─ run()
+     ├─ GLFW window (creates and owns the current GL context)
+     ├─ GpuContext  (initialized after the GL context exists)
+     └─ Renderer    (initialized after GpuContext; owns GL resources)
 ```
 
-- `Window` is declared before `GpuContext` and `Simulation`, so the OpenGL
-  context is current before CUDA/OpenGL interop setup is requested.
+- `main` only constructs `App` and calls `App::run()`.
+- `App::run()` creates the GLFW context before initializing `GpuContext` and
+  the renderer's interop buffers.
 - `Simulation` owns its backend exclusively. Nothing else holds a backend
   pointer.
 - The renderer owns all OpenGL objects, including buffers registered for
@@ -366,48 +368,46 @@ Every new consumer of a view (renderer feature, diagnostic) must:
 
 ### Startup
 
-1. `main` creates a GLFW window, makes its OpenGL context current and loads
-   GLAD.
-2. `GpuContext` attempts CUDA/OpenGL device matching (CUDA executable only;
-   the CPU build compiles the no-CUDA context path).
+1. `main` constructs `App` and calls `App::run()`.
+2. `App::run()` creates the GLFW window, makes its OpenGL context current,
+   loads GLAD and initializes ImGui.
 3. `App` constructs the simulation backend from the linked factory and resets
-   it with default parameters.
-4. `main` allocates host/OpenGL buffers and registers the particle buffers for
+   it with default parameters; `GpuContext` attempts CUDA/OpenGL device matching
+   for the CUDA executable.
+4. `Renderer` creates its OpenGL objects and registers particle buffers for
    CUDA interop when device matching succeeds.
 
 ### Per frame
 
 ```mermaid
 sequenceDiagram
-    participant W as Window
     participant A as App
     participant R as Renderer
     participant S as Simulation
     participant B as SimulationBackend
 
-    W->>W: beginFrame (input, size, ImGui frame, capture)
-    A->>R: drawGui
+    A->>A: poll input, update size, begin ImGui frame
+    A->>A: expose simulation controls
     loop 0..N substeps (pause / step / substep controls)
         A->>S: step
         S->>B: step (invalidates views)
     end
     A->>S: view
     S->>B: view (borrowed)
-    A->>R: draw (upload, then terrain, cloud, water, spray)
-    W->>W: endFrame (swap, optional capture)
+    A->>R: upload views and draw scene
+    A->>A: render ImGui and swap buffers
 ```
 
-1. `Window::beginFrame` polls input, updates framebuffer dimensions, starts the
-   OpenGL/ImGui frame and handles capture bookkeeping.
-2. `Renderer::drawGui` exposes simulation and rendering controls.
-3. `App` calls `Simulation::step` zero or more times based on pause, step and
-   substep controls.
-4. `SimulationBackend::step` updates backend state.
-5. `Simulation::view` returns non-owning host or device arrays.
-6. The renderer uploads host arrays with OpenGL or synchronously maps and copies
+1. `App::run()` polls GLFW input, updates framebuffer dimensions and starts the
+   ImGui frame.
+2. `App` exposes simulation controls and calls `Simulation::step` zero or more
+   times based on pause, step and substep controls.
+3. `SimulationBackend::step` updates backend state.
+4. `Simulation::view` returns non-owning host or device arrays.
+5. `Renderer` uploads host arrays with OpenGL or synchronously maps and copies
    device arrays into registered GL buffers, then draws terrain, cloud, water
    and spray. All views are consumed before another step or reset.
-7. `Window::endFrame` swaps buffers and writes a requested capture frame.
+6. `App::run()` renders ImGui and swaps the GLFW buffers.
 
 **Upload paths**
 
@@ -458,27 +458,26 @@ standard vectors with Eigen intermediates.
 
 ### Application
 
-- `src/main.cpp` owns the GLFW/OpenGL frame loop, initializes GPU interop,
-  creates `App` and draws scene data.
-- `src/app/App.h` declares the application facade.
-- `src/app/App.cpp` connects application calls to the simulation facade.
+- `src/main.cpp` constructs `App` and calls `App::run()`.
+- `src/app/App.h` declares the application facade and run entry point.
+- `src/app/App.cpp` owns GLFW/ImGui initialization, the application frame loop,
+  simulation controls and cleanup.
 
 ### Window and rendering
 
-- `src/render/Window.*` owns GLFW state, input, frame lifecycle and optional
-  PPM frame capture.
-- `src/render/RenderParams.h` stores camera, visibility, capture and playback
-  settings shared by `App`, `Window` and `Renderer`.
+- `App::run()` owns GLFW state, input polling, framebuffer sizing and ImGui
+  lifecycle.
+- `src/render/RenderParams.h` reserves shared rendering/playback settings.
 - `src/render/Renderer.*` creates the terrain, compiles OpenGL shaders, draws
-  particles and cloud voxels as points and presents the ImGui controls.
+  particles and cloud voxels and owns the camera and rendering resources.
 
-The current implementation keeps the frame loop, camera and draw calls in
-`src/main.cpp`; the `render/` entries above describe the intended component
-layout. The current frame loop uses `Scene::renderMesh()` for the 3D terrain
-and rock geometry. Water and spray use depth-tested, circular point sprites
-with sphere-style diffuse shading. Their world-space diameters are projected
-to pixels using the current camera depth and framebuffer height, with a
-2-to-20-pixel clamp; water is blue and spray is cyan. Cloud cells remain
+`App::run()` keeps application controls and frame orchestration in
+`src/app/App.cpp`; GLFW/OpenGL drawing and camera handling live in
+`src/render/Renderer.cpp`. The CPU renderer uses `Scene::renderMesh()` for the
+3D terrain and rock geometry. Water and spray use depth-tested, circular point
+sprites with sphere-style diffuse shading. Their world-space diameters are
+projected to pixels using the current camera depth and framebuffer height, with
+a 2-to-20-pixel clamp; water is blue and spray is cyan. Cloud cells remain
 unshaded points until Sprint 13. Before upload or draw, water and spray view
 lengths are checked against three floats per reported particle, and draw counts
 are bounded by OpenGL's `GLsizei` limit. The CPU rendering path consumes only
