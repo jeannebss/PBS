@@ -1,6 +1,7 @@
 #include "render/Renderer.h"
 
 #include "gpu_context/GpuContext.h"
+#include "render/ShaderProgram.h"
 #include "sim/Scene.h"
 
 #include <glad/glad.h>
@@ -92,22 +93,6 @@ Matrix4 viewMatrix(const float* target, float yaw, float pitch,
     return result;
 }
 
-GLuint compileShader(GLenum type, const char* source) {
-    GLuint shader = glCreateShader(type);
-    glShaderSource(shader, 1, &source, nullptr);
-    glCompileShader(shader);
-    GLint ok = GL_FALSE;
-    glGetShaderiv(shader, GL_COMPILE_STATUS, &ok);
-    if (!ok) {
-        char log[1024];
-        glGetShaderInfoLog(shader, sizeof(log), nullptr, log);
-        std::fprintf(stderr, "Shader compile error: %s\n", log);
-        glDeleteShader(shader);
-        return 0;
-    }
-    return shader;
-}
-
 GLuint createProgram() {
     const char* vertexShader = R"(
 #version 330 core
@@ -171,31 +156,7 @@ void main() {
     outColor = vec4(vertexTint.rgb * lighting, vertexTint.a);
 }
 )";
-    const GLuint vertex = compileShader(GL_VERTEX_SHADER, vertexShader);
-    if (!vertex)
-        return 0;
-    const GLuint fragment = compileShader(GL_FRAGMENT_SHADER, fragmentShader);
-    if (!fragment) {
-        glDeleteShader(vertex);
-        return 0;
-    }
-    const GLuint result = glCreateProgram();
-    glAttachShader(result, vertex);
-    glAttachShader(result, fragment);
-    glLinkProgram(result);
-    glDeleteShader(vertex);
-    glDeleteShader(fragment);
-
-    GLint linked = GL_FALSE;
-    glGetProgramiv(result, GL_LINK_STATUS, &linked);
-    if (!linked) {
-        char log[1024];
-        glGetProgramInfoLog(result, sizeof(log), nullptr, log);
-        std::fprintf(stderr, "Shader link error: %s\n", log);
-        glDeleteProgram(result);
-        return 0;
-    }
-    return result;
+    return createShaderProgram(vertexShader, fragmentShader);
 }
 
 bool validateParticlePositionView(const FloatArrayView& positions,
@@ -372,6 +333,10 @@ bool Renderer::initialize(GpuContext& gpuContext, const Params& params,
     GLfloat lineWidthRange[2] = {1.0f, 1.0f};
     glGetFloatv(GL_ALIASED_LINE_WIDTH_RANGE, lineWidthRange);
     axisLineWidth = std::clamp(2.0f, lineWidthRange[0], lineWidthRange[1]);
+
+    if (!waterSurface.initialize(static_cast<float>(params.spacing)))
+        std::fprintf(stderr,
+                     "Water surface shaders unavailable; drawing water as points\n");
     return true;
 }
 
@@ -450,10 +415,12 @@ void Renderer::draw(const SimulationView& view, int framebufferWidth,
     glEnable(GL_PROGRAM_POINT_SIZE);
     glUseProgram(program);
     glUniform1i(cloudModeLocation, GL_FALSE);
-    const Matrix4 viewProjection = multiply(
+    const Matrix4 projection =
         perspective(static_cast<float>(framebufferWidth) /
-                    static_cast<float>(framebufferHeight)),
-        viewMatrix(camera.target, camera.yaw, camera.pitch, camera.distance));
+                    static_cast<float>(framebufferHeight));
+    const Matrix4 viewTransform =
+        viewMatrix(camera.target, camera.yaw, camera.pitch, camera.distance);
+    const Matrix4 viewProjection = multiply(projection, viewTransform);
     glUniformMatrix4fv(viewProjectionLocation, 1, GL_FALSE,
                        viewProjection.data());
     glUniform1f(
@@ -492,9 +459,17 @@ void Renderer::draw(const SimulationView& view, int framebufferWidth,
     drawArrays(vao, sprayBuffer, static_cast<GLsizei>(view.sprayCount), program,
                tintLocation, particleShapeLocation, particleDiameterLocation,
                0.45f, 0.88f, 1.0f, 0.014f);
-    drawArrays(vao, waterBuffer, static_cast<GLsizei>(view.waterCount), program,
-               tintLocation, particleShapeLocation, particleDiameterLocation,
-               0.06f, 0.38f, 1.0f, 0.038f);
+    const bool surfaceDrawn =
+        waterSurfaceEnabled &&
+        waterSurface.draw(waterBuffer.handle(),
+                          static_cast<GLsizei>(view.waterCount),
+                          viewTransform.data(), projection.data(),
+                          framebufferWidth, framebufferHeight);
+    glUseProgram(program);
+    if (!surfaceDrawn)
+        drawArrays(vao, waterBuffer, static_cast<GLsizei>(view.waterCount),
+                   program, tintLocation, particleShapeLocation,
+                   particleDiameterLocation, 0.06f, 0.38f, 1.0f, 0.038f);
     drawCloud(vao, cloudBuffer,
               static_cast<GLsizei>(cloudPositions.size() / 4), program,
               tintLocation, cloudModeLocation, particleShapeLocation,
@@ -508,6 +483,10 @@ void Renderer::setCloudOpacity(float opacity) {
 
 void Renderer::setCloudExtinction(float extinction) {
     cloudExtinction = std::max(extinction, 0.0f);
+}
+
+void Renderer::setWaterSurface(bool enabled) {
+    waterSurfaceEnabled = enabled;
 }
 
 bool Renderer::shutdown(std::string& error) {
@@ -527,6 +506,7 @@ bool Renderer::shutdown(std::string& error) {
     releaseBuffer(waterBuffer, "Water buffer");
     releaseBuffer(sprayBuffer, "Spray buffer");
     releaseBuffer(cloudBuffer, "Cloud buffer");
+    waterSurface.release();
     if (axisBuffer)
         glDeleteBuffers(1, &axisBuffer);
     if (terrainIndexBuffer)

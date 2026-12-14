@@ -98,7 +98,9 @@ src/
 │   └─ App.cpp
 ├─ render/
 │   ├─ RenderParams.h
-│   └─ Renderer.h / Renderer.cpp
+│   ├─ Renderer.h / Renderer.cpp
+│   ├─ WaterSurface.h / WaterSurface.cpp   screen-space water surface
+│   └─ ShaderProgram.h / ShaderProgram.cpp shader compile/link helper
 ├─ gpu_context/
 │   ├─ GpuContext.h / GpuContext.cpp
 │   └─ CudaGLBuffer.h / CudaGLBuffer.cpp
@@ -491,23 +493,50 @@ standard vectors with Eigen intermediates.
 - `src/render/RenderParams.h` reserves shared rendering/playback settings.
 - `src/render/Renderer.*` creates the terrain, compiles OpenGL shaders, draws
   particles and cloud voxels and owns the camera and rendering resources.
+- `src/render/WaterSurface.*` draws the water as a screen-space surface;
+  `src/render/ShaderProgram.*` compiles and links the shader programs of both.
 
 `App::run()` keeps application controls and frame orchestration in
 `src/app/App.cpp`; GLFW/OpenGL drawing and camera handling live in
 `src/render/Renderer.cpp`. The renderer has no backend-specific branches; the
 CPU and CUDA executables compile the same rendering code and differ only in the
 memory space of the views they receive. It uses `Scene::renderMesh()` for the
-3D terrain and rock geometry. Water and spray use depth-tested, circular point
-sprites with sphere-style diffuse shading. Their world-space diameters are
-projected to pixels using the current camera depth and framebuffer height, with
-a 2-to-20-pixel clamp; water is blue and spray is cyan. Occupied cloud cells
+3D terrain and rock geometry. Spray uses depth-tested, circular point sprites
+with sphere-style diffuse shading. Their world-space diameters are projected to
+pixels using the current camera depth and framebuffer height, with a
+2-to-20-pixel clamp; spray is cyan. Water is drawn by `WaterSurface` as a
+screen-space surface, in four passes over the same water position buffer:
+
+1. Each particle is drawn as a sphere of radius `0.8 * Params::spacing` into an
+   offscreen `R32F` texture holding the linear view depth of the nearest
+   sphere (depth-tested among the spheres).
+2. The same spheres add their chord lengths into an `R16F` thickness texture.
+3. Two iterations of a separable narrow-range blur (after Truong and Yuksel,
+   2018) smooth the depth: neighbours more than two sphere radii behind the
+   pixel, or empty, are clamped to that range and neighbours more than two
+   radii in front are skipped. The blur radius is three sphere radii in world
+   units, at most 48 pixels.
+4. A full-screen pass rebuilds positions and normals from the smoothed depth
+   and shades them with diffuse and specular light, Schlick Fresnel
+   reflection of a fixed sky colour and Beer-Lambert absorption over the
+   thickness. It writes premultiplied colour into the caller's framebuffer and
+   is depth-tested against the opaque scene, but does not write depth.
+
+The "Water surface" checkbox switches back to blue point sprites, which are
+also the fallback if the surface's shaders or framebuffers are unavailable.
+At 1280x720 on the RTX 4050 laptop development host a whole frame draws in
+about 0.8 ms in the default view and 2.1 ms in close-ups with the surface,
+against 0.06-0.13 ms with water point sprites (measured offscreen, GPU work
+included). Occupied cloud cells
 are packed with Beer-Lambert opacity `1 - exp(-cloudExtinction * density *
 gridH)`, scaled by `Params::cloudOpacity` (both display only, adjustable with
 the "Cloud extinction" and "Cloud opacity" sliders, ignored by both
 backends), sorted back-to-front by camera depth
 and drawn as soft-edged point sprites sized to the grid spacing. They blend
 over opaque terrain, water and spray while depth testing remains enabled and
-depth writes are disabled for the cloud pass. This cell-sprite view is not a
+depth writes are disabled for the cloud pass. Because the water surface does
+not write depth, cloud cells behind it are drawn over it as a veil instead of
+being cut out by translucent water. This cell-sprite view is not a
 continuous volumetric reconstruction. Before upload or draw, water and spray
 view lengths are checked against three floats per reported particle, and draw
 counts are bounded by OpenGL's `GLsizei` limit. The renderer consumes only the

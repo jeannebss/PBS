@@ -114,6 +114,7 @@ int App::run() {
     float cloudExtinction =
         static_cast<float>(simulationParams.cloudExtinction);
     float cloudOpacity = static_cast<float>(simulationParams.cloudOpacity);
+    bool waterSurface = true;
 
     while (rendererReady && exitCode == EXIT_SUCCESS &&
            !glfwWindowShouldClose(window)) {
@@ -154,6 +155,7 @@ int App::run() {
         ImGui::SliderFloat("Cloud damping", &cloudDamping, 0.0f, 10.0f);
         ImGui::SliderFloat("Cloud extinction", &cloudExtinction, 0.0f, 30.0f);
         ImGui::SliderFloat("Cloud opacity", &cloudOpacity, 0.0f, 1.0f);
+        ImGui::Checkbox("Water surface", &waterSurface);
         if (ImGui::Button("Step"))
             stepRequested = true;
         ImGui::SameLine();
@@ -173,6 +175,7 @@ int App::run() {
         simulationParams.cloudOpacity = cloudOpacity;
         renderer.setCloudExtinction(cloudExtinction);
         renderer.setCloudOpacity(cloudOpacity);
+        renderer.setWaterSurface(waterSurface);
 
         if (backendAvailable && (running || stepRequested)) {
             const int count = running ? substeps : 1;

@@ -94,6 +94,8 @@ add_executable(waterfall_cpu
     src/main.cpp
     src/app/App.cpp
     src/render/Renderer.cpp
+    src/render/ShaderProgram.cpp
+    src/render/WaterSurface.cpp
     src/gpu_context/CudaGLBuffer.cpp
     src/gpu_context/GpuContext.cpp
     src/sim/backends/eigen/CpuBackendFactory.cpp)
@@ -150,6 +152,8 @@ if(WATERFALL_BUILD_CUDA)
         src/main.cpp
         src/app/App.cpp
         src/render/Renderer.cpp
+        src/render/ShaderProgram.cpp
+        src/render/WaterSurface.cpp
         src/gpu_context/CudaGLBuffer.cpp
         src/gpu_context/GpuContext.cpp
         src/sim/backends/cuda/CudaBackendFactory.cpp)

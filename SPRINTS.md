@@ -434,3 +434,31 @@ performance on the supported NVIDIA setup.
 **Acceptance:** Both executables provide the documented 3D experience,
 CUDA/OpenGL and host-staged paths are validated, and performance and backend
 differences are recorded.
+
+### Chapter 4 — Rendering quality
+
+#### Sprint 16 — Screen-space water surface
+
+**Goal:** Draw the water as a continuous, translucent surface instead of
+separate point sprites, in the shared renderer and without backend changes.
+
+- [x] Splat water particles as spheres into offscreen depth and thickness
+  textures, reusing the water position buffer (and its CUDA/OpenGL interop).
+- [x] Smooth the depth with a narrow-range blur and shade the result with
+  Fresnel reflection, specular light and Beer-Lambert absorption.
+- [x] Keep point sprites as a GUI option and as the fallback when the surface
+  cannot be created.
+- [ ] Check the look, camera movement and window resizing interactively in both
+  executables.
+
+**Acceptance:** Both executables draw the water surface by default, the
+checkbox switches back to points, and the surface's frame cost is recorded.
+
+Notes: offscreen CUDA renders on the development host showed no OpenGL errors.
+At the current resolution (`spacing = 0.05`) the falling water breaks into
+separate droplets in the simulation itself, so only pooled water becomes a
+continuous surface. Close-ups still show faint streaks below some edges of the
+water, a limitation of the separable blur. On the tilted pool of the inlet
+close-up the blur also moves the surface about 3 cm away from the camera,
+mostly in the vertical pass, which skips neighbours in front but clamps and
+keeps those behind.

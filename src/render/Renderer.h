@@ -1,6 +1,7 @@
 #pragma once
 
 #include "gpu_context/CudaGLBuffer.h"
+#include "render/WaterSurface.h"
 #include "sim/Params.h"
 #include "sim/Types.h"
 
@@ -29,6 +30,8 @@ public:
     // Multiplies the opacity of every drawn cloud cell; clamped to [0, 1].
     void setCloudOpacity(float opacity);
     void setCloudExtinction(float extinction);
+    // Screen-space water surface on, or water drawn as point sprites.
+    void setWaterSurface(bool enabled);
     void zoom(float offset);
     void updateCameraInput(GLFWwindow* window, int framebufferHeight,
                            bool captureMouse);
@@ -37,6 +40,8 @@ private:
     CudaGLBuffer waterBuffer;
     CudaGLBuffer sprayBuffer;
     CudaGLBuffer cloudBuffer;
+    WaterSurface waterSurface;
+    bool waterSurfaceEnabled = true;
     std::vector<float> cloudPositions;
     unsigned int program = 0;
     unsigned int vao = 0;
