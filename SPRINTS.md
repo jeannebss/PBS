@@ -229,3 +229,157 @@ behavior and operating requirements.
 **Acceptance:** A new developer can follow the documentation to build the
 Eigen variant locally and the CUDA 12.9 variant in Docker, run both, and
 reproduce the documented comparison scenarios.
+
+## 3D rendering chapters
+
+The current renderer projects `x` and `y` directly into a 2D view. The
+simulation data is 3D, but the terrain is a side profile extruded along `z`,
+and the renderer does not provide a 3D camera or depth-based scene rendering.
+Build the 3D experience in three ordered chapters: establish the shared scene
+first, complete and validate the Eigen-only renderer second, then bring CUDA
+into the same rendering path. This is **seven additional sprints**: two for
+the scene, three for Eigen-only rendering, and two for CUDA.
+
+### Chapter 1 — 3D scene foundation (2 sprints)
+
+#### Sprint 9 — Define finite 3D scene geometry
+
+**Goal:** Replace the implicit infinitely extruded side profile with an
+explicit, bounded 3D scene representation that can serve simulation and
+rendering.
+
+- [ ] Define shared scene dimensions, bounds, terrain surfaces and obstacle
+  geometry without exposing Eigen or CUDA types.
+- [ ] Provide renderable scene geometry (vertices, indices and any required
+  normals) from the shared scene representation rather than hardcoded
+  coordinates in `main.cpp`.
+- [ ] Define how the CPU scene queries and render geometry correspond, and
+  document geometry ownership and coordinate conventions.
+- [ ] Add focused checks for scene bounds, generated geometry and collision
+  queries, including the existing default scene.
+- [ ] Keep the existing 2D renderer usable until the Eigen 3D renderer chapter
+  is complete.
+
+**Acceptance:** The default scene has explicit finite 3D bounds and a
+backend-neutral render-geometry contract; its geometry and CPU collision
+queries pass focused checks.
+
+#### Sprint 10 — Validate the 3D scene on the Eigen backend
+
+**Goal:** Make the Eigen simulation use the new scene representation without
+changing the established baseline behavior beyond the intended 3D scene
+bounds.
+
+- [ ] Update Eigen collision and scene queries to use the shared 3D scene
+  definition.
+- [ ] Add deterministic tests for particle/scene collisions at terrain,
+  obstacle and finite-boundary cases.
+- [ ] Compare the default-scene Eigen run with the recorded baseline and
+  document any intentional differences resulting from finite 3D geometry.
+- [ ] Keep CUDA rendering and CUDA scene changes out of this chapter; record
+  any required CUDA scene follow-up for Chapter 3.
+
+**Acceptance:** The Eigen backend uses the shared 3D scene, passes the new
+scene tests, and any baseline differences are measured and documented.
+
+### Chapter 2 — Eigen-only 3D rendering (3 sprints)
+
+All rendering work in this chapter targets the Eigen/CPU executable only. Keep
+the CUDA executable on its existing path until the CPU 3D renderer is
+functional and validated.
+
+#### Sprint 11 — Add the 3D camera and render the scene
+
+**Goal:** Establish a real 3D view and render the shared scene geometry.
+
+- [ ] Add a perspective camera with orbit, pan and zoom controls, and a
+  documented initial viewpoint.
+- [ ] Enable depth testing and correct viewport/aspect handling on resize.
+- [ ] Render terrain and obstacles from the shared scene geometry, replacing
+  the hardcoded 2D terrain triangles.
+- [ ] Add a clear, stable world-axis convention and basic lighting/materials
+  that make scene depth and shape readable.
+- [ ] Verify window controls and simulation controls remain usable together.
+
+**Acceptance:** The Eigen executable shows the finite scene in perspective,
+supports camera navigation and resizing, and displays terrain depth correctly.
+
+#### Sprint 12 — Render Eigen water and spray in 3D
+
+**Goal:** Make the primary simulated particles legible in the 3D scene.
+
+- [ ] Render water and spray as depth-tested 3D primitives with sizes that
+  remain useful across camera distances.
+- [ ] Preserve the backend-neutral renderer interface and host-memory view
+  contract.
+- [ ] Tune colors, scale and basic lighting so water and spray are visually
+  distinct from terrain and from each other.
+- [ ] Check camera movement, reset, pause, single-step and continuous
+  simulation while rendering.
+- [ ] Compare particle counts and uploaded positions with the simulation
+  views to catch rendering omissions.
+
+**Acceptance:** The Eigen executable visibly renders water and spray in 3D
+from the shared simulation views without changing simulation results.
+
+#### Sprint 13 — Render the cloud and validate the Eigen 3D experience
+
+**Goal:** Integrate the cloud visualization and establish the CPU rendering
+baseline for the CUDA port.
+
+- [ ] Render occupied cloud cells in their 3D grid positions with a
+  depth-aware, readable representation.
+- [ ] Handle transparency and draw ordering without obscuring water, spray or
+  scene geometry.
+- [ ] Add or tune only the camera and rendering controls needed to inspect the
+  full scene and cloud.
+- [ ] Run the CPU simulation regression checks and verify all scene elements
+  survive stepping and reset.
+- [ ] Record representative CPU render performance and document visual
+  limitations, including any particle-based water representation.
+
+**Acceptance:** The Eigen executable renders terrain, water, spray and cloud
+in the same navigable 3D scene, and its simulation regression checks pass.
+
+### Chapter 3 — CUDA 3D rendering (2 sprints)
+
+Begin this chapter only after the Eigen 3D renderer is accepted. Reuse its
+camera, geometry and visual conventions; adapt CUDA data and scene behavior
+without maintaining a separate CUDA-only renderer.
+
+#### Sprint 14 — Connect CUDA simulation views to the 3D renderer
+
+**Goal:** Make the CUDA executable use the accepted Eigen 3D rendering path.
+
+- [ ] Adapt CUDA particle and cloud views to the 3D renderer's data contract,
+  preserving correct host/device memory-space handling.
+- [ ] Update CUDA scene collision behavior to match the shared finite 3D scene.
+- [ ] Retain CUDA/OpenGL interop where available and the checked host-staging
+  fallback where it is not.
+- [ ] Verify camera, terrain, water, spray and cloud behavior against the
+  Eigen renderer on deterministic scenarios.
+- [ ] Keep the CPU executable free of CUDA runtime dependencies.
+
+**Acceptance:** The CUDA executable renders the complete 3D scene through the
+shared renderer, handles device and host views safely, and matches the
+documented Eigen scene behavior within explicit tolerances.
+
+#### Sprint 15 — Validate and tune CUDA 3D rendering
+
+**Goal:** Confirm rendering parity, fallback behavior and practical
+performance on the supported NVIDIA setup.
+
+- [ ] Exercise camera movement, resize, reset, pause, single-step and
+  continuous stepping in both executables.
+- [ ] Verify CUDA/OpenGL interop on a supported display and confirm host
+  staging remains usable when interop is unavailable.
+- [ ] Measure CUDA frame and upload costs for the full 3D scene, including the
+  cloud, and tune only demonstrated bottlenecks.
+- [ ] Compare CPU and CUDA scene, water, spray and cloud render inputs on
+  deterministic runs.
+- [ ] Update `README.md` and `ARCHITECTURE.md` with the 3D rendering design,
+  controls, supported paths, validation results and known limitations.
+
+**Acceptance:** Both executables provide the documented 3D experience,
+CUDA/OpenGL and host-staged paths are validated, and performance and backend
+differences are recorded.
