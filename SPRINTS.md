@@ -166,26 +166,29 @@ scenario. No CUDA or Eigen details are visible to the application.
 
 **Acceptance:** The CUDA executable runs water and spray through the shared
 interface, and spray behavior stays within documented tolerances of the CPU
-backend. The current CUDA cloud view contains spray-source density; cloud
-advection and pressure projection remain in Sprint 6.
+backend. Full cloud evolution and projection are completed and validated in
+Sprint 6.
 
 ### Sprint 6 — Implement CUDA cloud simulation
 
 **Goal:** Complete the coupled simulation with the grid solver.
 
-- [ ] Implement grid interpolation and the spray-to-air coupling.
-- [ ] Implement cloud advection, forces/buoyancy and boundary enforcement.
-- [ ] Implement pressure projection with the conjugate-gradient solver,
+- [x] Implement grid interpolation and the spray-to-air coupling.
+- [x] Implement cloud advection, forces/buoyancy and boundary enforcement.
+- [x] Implement pressure projection with the conjugate-gradient solver,
   including warm-start state.
-- [ ] Keep simulation arrays device-resident and expose only the documented
+- [x] Keep simulation arrays device-resident and expose only the documented
   view data.
-- [ ] Extend the comparison to cloud density and velocity summaries, noting any
+- [x] Extend the comparison to cloud density and velocity summaries, noting any
   intentional differences caused by the discretization or solver.
-- [ ] Record the iteration limits and tolerances of both solvers in
+- [x] Record the iteration limits and tolerances of both solvers in
   `ARCHITECTURE.md`.
 
 **Acceptance:** The CUDA executable runs the full water, spray and cloud step
-sequence through the same simulation interface as the Eigen executable.
+sequence through the same simulation interface as the Eigen executable. The
+40x40x16 cloud checks match CPU density totals and per-cell values within 5%,
+cell-centered velocity within 10%, and 50-step spray positions within
+`5e-3`. The extended coupling check runs 50 steps.
 
 ### Sprint 7 — Connect CUDA data to rendering
 

@@ -402,16 +402,19 @@ The CPU backend follows the complete coupling order:
 7. Deposit spray into the cloud, advance cloud density and air velocity, and
    enforce and project boundaries.
 
-The CUDA backend performs the inlet, water and spray stages. Water and spray
-particles, SPH cell heads and neighbor links remain in device allocations.
-Spray is generated from isolated water, integrated with drag and buoyancy,
-collided against the scene, expired and compacted. Spray counts and velocity
-sums are accumulated into device cloud cells; the current cloud density view
-shows the new source density before advection and pressure projection. Cloud
-advection and pressure projection remain for Sprint 6. Particle positions and
-cloud density are copied into host-staged view arrays. The timestep is capped
-using the maximum-speed reduction. The CPU backend uses standard vectors with
-Eigen intermediates.
+The CUDA backend performs the complete inlet, water, spray and cloud step.
+Water and spray particles, SPH cell heads and neighbor links remain in device
+allocations. Spray is generated from isolated water, integrated against the
+previous MAC velocity with drag and buoyancy, collided against the scene,
+expired and compacted. Spray counts and velocity sums are accumulated into
+device cloud cells. The cloud solver applies sources, buoyancy, boundary
+conditions, semi-Lagrangian velocity advection, pressure projection and density
+advection/fade. Pressure is warm-started between steps and solved with
+matrix-free Jacobi-preconditioned conjugate gradient, capped at 200 iterations
+with relative residual tolerance `1e-5`. Particle positions, cloud density and
+cell-centered cloud velocity are copied into host-staged view arrays. The
+timestep is capped using the maximum-speed reduction. The CPU backend uses
+standard vectors with Eigen intermediates.
 
 ---
 
@@ -474,15 +477,16 @@ neighbor work from all-pairs into local cell lookups.
 acceleration, integration/collision, basin-capacity draining, spray
 integration/expiration, then cloud update.
 
-**Cloud.** Cell-centered velocity with an Eigen sparse conjugate-gradient
-solve. This is a separate implementation, not an emulation of the CUDA kernels.
+**Cloud.** Staggered MAC face velocities and cell-centered density/pressure
+with an Eigen sparse conjugate-gradient solve. This is a separate CPU
+implementation, not an emulation of the CUDA kernels.
 
 ### CUDA backend (`src/sim/backends/cuda/`)
 
 - `CudaBackend.h` is a CUDA-free PIMPL class implementing the interface.
 - `CudaBackend.cu` owns CUDA memory, dispatches inlet/SPH/collision stages,
-  reduces maximum speed, advances and compacts spray, accumulates spray cloud
-  sources, and stages renderer views.
+  reduces maximum speed, advances and compacts spray, runs the MAC cloud
+  advection and pressure projection, and stages renderer views.
 - `CudaBackendFactory.cpp` supplies the factory linked into `waterfall_cuda`.
 - `tools/cuda_water_check.cpp` is built as `waterfall_cuda_check` and checks
   finite values, particle counts, speed limits and CPU/CUDA water and spray
@@ -491,14 +495,18 @@ solve. This is a separate implementation, not an emulation of the CUDA kernels.
 The deterministic water comparison uses maximum absolute position tolerance
 `5e-3` and maximum absolute velocity tolerance `5e-2`. The check runner requires
 a host CUDA device; it is compiled in the build container and run on the host.
-The spray checks require equal CPU/CUDA particle counts, compare maximum
-absolute spray position error against `5e-3`, and compare one-step cloud
-source density totals and per-cell values against 5% tolerances. A five-step
-check also compares spray positions while reusing the source-velocity field.
-They cover the spray cap, expiration compaction, scene collision and rejection
-of a negative lifetime. These checks validate spray and cloud-source coupling,
-not the full cloud simulation; advection, buoyancy, and pressure projection
-are Sprint 6 work.
+The spray checks require equal CPU/CUDA particle counts and compare maximum
+absolute spray position error against `5e-3`. On the 40x40x16 grid, one-step
+and 50-step checks compare cloud density totals and per-cell values against
+5% tolerances, and cell-centered cloud velocity against a 10% tolerance with a
+`1e-3` absolute floor. At one step, maximum cell-density and cell-centered
+velocity errors are `1.9e-9` and `7.5e-9`. After 50 steps, density totals
+differ by `55.04` out of `612132`, maximum cell-density error is `22.7`, and
+maximum cell-centered velocity error is `0.00149`; these are within the stated
+tolerances. The 50-step spray-position error is `2.86e-6`. The checks also cover
+the spray cap, expiration compaction, scene collision and rejection of a
+negative spray lifetime. These are CPU-reference comparisons, not a visual or
+large-grid performance validation.
 
 | Kernel file (`kernels/`) | Responsibility |
 | --- | --- |
@@ -510,10 +518,11 @@ are Sprint 6 work.
 | `SceneSDF.cuh` | Device-side signed-distance and collision code |
 | `CudaCommon.cuh` | Grid state, interpolation, indexing and utilities for grid kernels |
 
-Water, spray and cloud-source arrays stay on the device while simulating; the
-current renderer view is copied synchronously to host arrays. The CUDA cloud
-source stores per-cell spray count, mean spray velocity and source density.
-It does not yet advect the cloud or project the air velocity.
+Water, spray and cloud simulation arrays stay on the device while simulating;
+the current renderer view is copied synchronously to host arrays. CUDA stores
+cloud velocity on staggered faces and pressure/density at cell centers. The
+cloud source stores per-cell spray count and velocity sums, which are applied
+before the grid solver advances the cloud and projects the air velocity.
 
 ### Build support and assets
 
@@ -602,12 +611,11 @@ either make the CPU path unnatural or compromise the CUDA path.
 
 ### Numerical differences between backends
 
-- **Cloud velocity layout.** CUDA uses a staggered MAC grid; CPU is
-  cell-centered. Interpolation, divergence, pressure and boundary behavior
-  differ.
-- **Pressure solver.** CUDA uses its own conjugate-gradient implementation with
-  warm-start state; CPU uses Eigen's sparse CG. Iteration limits and tolerances
-  are not guaranteed to match.
+- **Cloud implementation.** Both backends use staggered MAC velocities and
+  cell-centered pressure/density. CUDA evaluates the pressure operator
+  matrix-free with Jacobi-preconditioned CG; CPU uses Eigen's sparse CG.
+  Both warm-start pressure and use a 200-iteration limit and `1e-5` relative
+  residual tolerance, but reduction order and stopping details can differ.
 - **Floating-point reduction order** differs between CPU and GPU. Small errors
   can amplify in an unstable free-surface simulation.
 

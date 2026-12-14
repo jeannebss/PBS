@@ -69,11 +69,26 @@ SimulationView CpuBackend::view() const {
     }
 
     cloudDensity.clear();
+    cloudVelocity.clear();
     if (grid) {
         const std::vector<double>& density = grid->density();
         cloudDensity.reserve(density.size());
         for (double value : density)
             cloudDensity.push_back(static_cast<float>(value));
+
+        cloudVelocity.reserve(density.size() * 3);
+        for (int z = 0; z < params.nz; ++z)
+            for (int y = 0; y < params.ny; ++y)
+                for (int x = 0; x < params.nx; ++x) {
+                    const Vec3 position(
+                        (x + 0.5) * params.gridH,
+                        (y + 0.5) * params.gridH,
+                        (z + 0.5) * params.gridH);
+                    const Vec3 velocity = grid->sampleVelocity(position);
+                    cloudVelocity.push_back(static_cast<float>(velocity.x()));
+                    cloudVelocity.push_back(static_cast<float>(velocity.y()));
+                    cloudVelocity.push_back(static_cast<float>(velocity.z()));
+                }
     }
 
     SimulationView result;
@@ -81,6 +96,7 @@ SimulationView CpuBackend::view() const {
     result.waterVelocities = {waterVelocities.data(), waterVelocities.size(), MemorySpace::Host};
     result.sprayPositions = {sprayPositions.data(), sprayPositions.size(), MemorySpace::Host};
     result.cloudDensity = {cloudDensity.data(), cloudDensity.size(), MemorySpace::Host};
+    result.cloudVelocity = {cloudVelocity.data(), cloudVelocity.size(), MemorySpace::Host};
     result.waterCount = water.size();
     result.sprayCount = spray.size();
     result.cloudNx = params.nx;

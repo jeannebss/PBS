@@ -32,4 +32,5 @@ private:
     mutable std::vector<float> waterVelocities;
     mutable std::vector<float> sprayPositions;
     mutable std::vector<float> cloudDensity;
+    mutable std::vector<float> cloudVelocity;
 };

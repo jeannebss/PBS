@@ -52,6 +52,7 @@ struct SimulationView {
     FloatArrayView waterVelocities;
     FloatArrayView sprayPositions;
     FloatArrayView cloudDensity;
+    FloatArrayView cloudVelocity;
 
     std::size_t waterCount = 0;
     std::size_t sprayCount = 0;

@@ -34,6 +34,10 @@ void validateView(const SimulationView& view) {
                 static_cast<std::size_t>(view.cloudNx) * view.cloudNy *
                     view.cloudNz,
             "cloud density view length does not match grid dimensions");
+    require(view.cloudVelocity.memorySpace == MemorySpace::Host,
+            "CUDA cloud velocity view is not host-staged");
+    require(view.cloudVelocity.length == view.cloudDensity.length * 3,
+            "cloud velocity view length does not match grid dimensions");
 
     for (std::size_t i = 0; i < view.waterPositions.length; ++i)
         require(std::isfinite(view.waterPositions.data[i]),
@@ -47,6 +51,10 @@ void validateView(const SimulationView& view) {
         require(std::isfinite(view.cloudDensity.data[i]),
                 "non-finite cloud density");
 
+    for (std::size_t i = 0; i < view.cloudVelocity.length; ++i)
+        require(std::isfinite(view.cloudVelocity.data[i]),
+                "non-finite cloud velocity");
+
     for (std::size_t i = 0; i < view.waterVelocities.length; i += 3) {
         const double vx = view.waterVelocities.data[i];
         const double vy = view.waterVelocities.data[i + 1];
@@ -55,6 +63,63 @@ void validateView(const SimulationView& view) {
         require(std::isfinite(speed), "non-finite water velocity");
         require(speed < 1000.0, "water speed exceeded safety limit");
     }
+}
+
+void compareCloudFields(const SimulationView& reference,
+                        const SimulationView& candidate,
+                        const char* scenario) {
+    require(reference.cloudDensity.length == candidate.cloudDensity.length,
+            "CPU and CUDA cloud density view lengths differ");
+    require(reference.cloudVelocity.length == candidate.cloudVelocity.length,
+            "CPU and CUDA cloud velocity view lengths differ");
+    double referenceDensityTotal = 0.0;
+    double candidateDensityTotal = 0.0;
+    double referenceMaxCellDensity = 0.0;
+    double maximumCellDensityError = 0.0;
+    for (std::size_t i = 0; i < reference.cloudDensity.length; ++i) {
+        const double referenceDensity = reference.cloudDensity.data[i];
+        const double candidateDensity = candidate.cloudDensity.data[i];
+        referenceDensityTotal += referenceDensity;
+        candidateDensityTotal += candidateDensity;
+        referenceMaxCellDensity =
+            std::max(referenceMaxCellDensity, std::abs(referenceDensity));
+        maximumCellDensityError = std::max(
+            maximumCellDensityError,
+            std::abs(referenceDensity - candidateDensity));
+    }
+    double referenceMaxVelocity = 0.0;
+    double maximumVelocityError = 0.0;
+    for (std::size_t i = 0; i < reference.cloudVelocity.length; ++i) {
+        const double referenceVelocity = reference.cloudVelocity.data[i];
+        referenceMaxVelocity =
+            std::max(referenceMaxVelocity, std::abs(referenceVelocity));
+        maximumVelocityError = std::max(
+            maximumVelocityError,
+            std::abs(referenceVelocity - candidate.cloudVelocity.data[i]));
+    }
+    const double densityError =
+        std::abs(referenceDensityTotal - candidateDensityTotal);
+    const double densityTolerance =
+        std::max(1.0, std::abs(referenceDensityTotal)) * 0.05;
+    const double cellDensityTolerance =
+        std::max(1.0, referenceMaxCellDensity) * 0.05;
+    const double cloudVelocityTolerance =
+        std::max(1.0e-3, referenceMaxVelocity) * 0.1;
+    require(densityError <= densityTolerance,
+            "CPU/CUDA cloud density total exceeded 5% tolerance");
+    require(maximumCellDensityError <= cellDensityTolerance,
+            "CPU/CUDA per-cell cloud density exceeded 5% tolerance");
+    require(maximumVelocityError <= cloudVelocityTolerance,
+            "CPU/CUDA cloud velocity exceeded 10% tolerance");
+    std::cout << "scenario=" << scenario << '\n'
+              << "cpu_density_total=" << referenceDensityTotal << '\n'
+              << "cuda_density_total=" << candidateDensityTotal << '\n'
+              << "density_error=" << densityError << '\n'
+              << "density_tolerance=" << densityTolerance << '\n'
+              << "max_cell_density_error=" << maximumCellDensityError << '\n'
+              << "cell_density_tolerance=" << cellDensityTolerance << '\n'
+              << "max_cloud_velocity_error=" << maximumVelocityError << '\n'
+              << "cloud_velocity_tolerance=" << cloudVelocityTolerance << '\n';
 }
 
 } // namespace
@@ -157,6 +222,8 @@ int main() {
                     "CPU and CUDA spray view lengths differ");
             require(cpuView.cloudDensity.length == cudaView.cloudDensity.length,
                     "CPU and CUDA cloud grid dimensions differ");
+            require(cpuView.cloudVelocity.length == cudaView.cloudVelocity.length,
+                    "CPU and CUDA cloud velocity view lengths differ");
 
             double maximumSprayPositionError = 0.0;
             for (std::size_t i = 0; i < cpuView.sprayPositions.length; ++i) {
@@ -169,43 +236,10 @@ int main() {
             require(maximumSprayPositionError <= positionTolerance,
                     "CPU/CUDA spray position comparison exceeded tolerance");
 
-            double cpuDensityTotal = 0.0;
-            double cudaDensityTotal = 0.0;
-            double cpuMaximumCellDensity = 0.0;
-            double maximumCellDensityError = 0.0;
-            for (std::size_t i = 0; i < cpuView.cloudDensity.length; ++i) {
-                const double cpuDensity = cpuView.cloudDensity.data[i];
-                const double cudaDensity = cudaView.cloudDensity.data[i];
-                cpuDensityTotal += cpuDensity;
-                cudaDensityTotal += cudaDensity;
-                cpuMaximumCellDensity =
-                    std::max(cpuMaximumCellDensity, std::abs(cpuDensity));
-                maximumCellDensityError = std::max(
-                    maximumCellDensityError,
-                    std::abs(cpuDensity - cudaDensity));
-            }
-            const double densityError =
-                std::abs(cpuDensityTotal - cudaDensityTotal);
-            const double densityTolerance =
-                std::max(1.0, std::abs(cpuDensityTotal)) * 0.05;
-            const double cellDensityTolerance =
-                std::max(1.0, cpuMaximumCellDensity) * 0.05;
-            require(densityError <= densityTolerance,
-                    "CPU/CUDA splatted cloud density total exceeded 5% tolerance");
-            require(maximumCellDensityError <= cellDensityTolerance,
-                    "CPU/CUDA per-cell cloud density exceeded 5% tolerance");
-            std::cout << "scenario=" << name << '\n'
-                      << "spray_count=" << cudaView.sprayCount << '\n'
+            compareCloudFields(cpuView, cudaView, name);
+            std::cout << "spray_count=" << cudaView.sprayCount << '\n'
                       << "max_spray_position_error="
-                      << maximumSprayPositionError << '\n'
-                      << "cpu_density_total=" << cpuDensityTotal << '\n'
-                      << "cuda_density_total=" << cudaDensityTotal << '\n'
-                      << "density_error=" << densityError << '\n'
-                      << "density_tolerance=" << densityTolerance << '\n'
-                      << "max_cell_density_error="
-                      << maximumCellDensityError << '\n'
-                      << "cell_density_tolerance="
-                      << cellDensityTolerance << '\n';
+                      << maximumSprayPositionError << '\n';
             return cudaView.sprayCount;
         };
 
@@ -224,7 +258,7 @@ int main() {
         CudaBackend cudaSprayCoupling;
         cpuSprayCoupling.reset(spray, scene);
         cudaSprayCoupling.reset(spray, scene);
-        constexpr int sprayCouplingSteps = 5;
+        constexpr int sprayCouplingSteps = 50;
         for (int step = 0; step < sprayCouplingSteps; ++step) {
             cpuSprayCoupling.step(spray, scene);
             cudaSprayCoupling.step(spray, scene);
@@ -234,6 +268,8 @@ int main() {
         validateView(cudaCouplingView);
         require(cpuCouplingView.sprayCount == cudaCouplingView.sprayCount,
                 "CPU and CUDA spray counts differ during source feedback");
+        compareCloudFields(cpuCouplingView, cudaCouplingView,
+                           "spray-cloud-evolution-50");
         double sourceFeedbackPositionError = 0.0;
         for (std::size_t i = 0; i < cpuCouplingView.sprayPositions.length; ++i) {
             sourceFeedbackPositionError = std::max(

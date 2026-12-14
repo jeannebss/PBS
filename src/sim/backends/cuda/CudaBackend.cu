@@ -1,6 +1,7 @@
 #include "sim/backends/cuda/CudaBackend.h"
 
 #include <cuda_runtime.h>
+#include <cub/device/device_reduce.cuh>
 #include <cub/device/device_select.cuh>
 
 #include <algorithm>
@@ -19,6 +20,7 @@ namespace {
 
 constexpr int kBlockSize = 128;
 constexpr float kPi = 3.14159265358979323846f;
+constexpr double kPiDouble = 3.14159265358979323846;
 constexpr float kSdfEpsilon = 1.0e-4f;
 
 struct Particle {
@@ -37,9 +39,7 @@ struct SprayParticle {
 
 struct CloudCell {
     int sprayCount;
-    float sprayVelocityX, sprayVelocityY, sprayVelocityZ;
-    float density;
-    float velocityX, velocityY, velocityZ;
+    double sprayVelocityX, sprayVelocityY, sprayVelocityZ;
 };
 
 struct DeviceParams {
@@ -47,7 +47,7 @@ struct DeviceParams {
     float rho0, gasK, viscosity;
     float rhoSurface, rhoIsolated;
     float drag, airDensity, wallDamping, cflFactor;
-    float sprayLifetime, beta, gridSpacing, cliffEdgeX;
+    float sprayLifetime, cliffEdgeX;
     float gravityX, gravityY, gravityZ;
     float boxMinX, boxMinY, boxMinZ;
     float boxMaxX, boxMaxY, boxMaxZ;
@@ -58,6 +58,8 @@ struct DeviceParams {
     int dim, flowParticleNumber, flowWidthNumber, maxParticles;
     int cellsX, cellsY, cellsZ;
     int cloudNx, cloudNy, cloudNz, maxSpray;
+    double cloudDt, cloudGridSpacing, cloudRhoAir, cloudBeta;
+    double cloudBuoyancy, cloudLifetime;
 };
 
 void checkCuda(cudaError_t status, const char* operation) {
@@ -449,61 +451,460 @@ __device__ int cloudCellIndex(int x, int y, int z,
     return x + params.cloudNx * (y + params.cloudNy * z);
 }
 
-__device__ float cloudVelocityComponent(const CloudCell* cells, int index,
-                                        int axis) {
-    const CloudCell& cell = cells[index];
-    return axis == 0 ? cell.velocityX :
-           axis == 1 ? cell.velocityY : cell.velocityZ;
+__device__ int cloudCellType(int x, int y, int z,
+                             const unsigned char* solids,
+                             const DeviceParams& params) {
+    if (x >= 0 && x < params.cloudNx &&
+        y >= 0 && y < params.cloudNy &&
+        z >= 0 && z < params.cloudNz) {
+        return solids[cloudCellIndex(x, y, z, params)] ? 1 : 0;
+    }
+    if (y < 0 ||
+        (params.cloudNz == 1 && (z < 0 || z >= params.cloudNz)))
+        return 1;
+    return 2;
 }
 
-__device__ float sampleCloudVelocityComponent(const CloudCell* cells,
-                                             float3 position, int axis,
-                                             const DeviceParams& params) {
-    float gx = position.x / params.gridSpacing - 0.5f;
-    float gy = position.y / params.gridSpacing - 0.5f;
-    float gz = position.z / params.gridSpacing - 0.5f;
-    gx = fmaxf(0.0f, fminf(gx, static_cast<float>(params.cloudNx - 1)));
-    gy = fmaxf(0.0f, fminf(gy, static_cast<float>(params.cloudNy - 1)));
-    gz = fmaxf(0.0f, fminf(gz, static_cast<float>(params.cloudNz - 1)));
-    const int x0 = static_cast<int>(floorf(gx));
-    const int y0 = static_cast<int>(floorf(gy));
-    const int z0 = static_cast<int>(floorf(gz));
-    const int x1 = min(x0 + 1, params.cloudNx - 1);
-    const int y1 = min(y0 + 1, params.cloudNy - 1);
-    const int z1 = min(z0 + 1, params.cloudNz - 1);
-    const float tx = gx - x0;
-    const float ty = gy - y0;
-    const float tz = gz - z0;
-    const float c000 = cloudVelocityComponent(
-        cells, cloudCellIndex(x0, y0, z0, params), axis);
-    const float c100 = cloudVelocityComponent(
-        cells, cloudCellIndex(x1, y0, z0, params), axis);
-    const float c010 = cloudVelocityComponent(
-        cells, cloudCellIndex(x0, y1, z0, params), axis);
-    const float c110 = cloudVelocityComponent(
-        cells, cloudCellIndex(x1, y1, z0, params), axis);
-    const float c001 = cloudVelocityComponent(
-        cells, cloudCellIndex(x0, y0, z1, params), axis);
-    const float c101 = cloudVelocityComponent(
-        cells, cloudCellIndex(x1, y0, z1, params), axis);
-    const float c011 = cloudVelocityComponent(
-        cells, cloudCellIndex(x0, y1, z1, params), axis);
-    const float c111 = cloudVelocityComponent(
-        cells, cloudCellIndex(x1, y1, z1, params), axis);
-    const float low = (c000 * (1.0f - tx) + c100 * tx) * (1.0f - ty) +
-                      (c010 * (1.0f - tx) + c110 * tx) * ty;
-    const float high = (c001 * (1.0f - tx) + c101 * tx) * (1.0f - ty) +
-                       (c011 * (1.0f - tx) + c111 * tx) * ty;
-    return low * (1.0f - tz) + high * tz;
+__device__ int cloudFaceIndex(int i, int j, int k, int axis,
+                              const DeviceParams& params) {
+    const int nx = params.cloudNx + (axis == 0);
+    const int ny = params.cloudNy + (axis == 1);
+    return i + nx * (j + ny * k);
 }
 
-__device__ float3 sampleCloudVelocity(const CloudCell* cells,
-                                      float3 position,
-                                      const DeviceParams& params) {
-    return make_float3(
-        sampleCloudVelocityComponent(cells, position, 0, params),
-        sampleCloudVelocityComponent(cells, position, 1, params),
-        sampleCloudVelocityComponent(cells, position, 2, params));
+__device__ void cloudFaceDimensions(int axis, const DeviceParams& params,
+                                    int& nx, int& ny, int& nz) {
+    nx = params.cloudNx + (axis == 0);
+    ny = params.cloudNy + (axis == 1);
+    nz = params.cloudNz + (axis == 2);
+}
+
+__device__ double cloudFieldAt(const double* field, int x, int y, int z,
+                               int nx, int ny) {
+    return field[x + nx * (y + ny * z)];
+}
+
+__device__ double sampleField(const double* field, int nx, int ny, int nz,
+                              double offsetX, double offsetY, double offsetZ,
+                              double3 position,
+                              const DeviceParams& params) {
+    double gx = position.x / params.cloudGridSpacing - offsetX;
+    double gy = position.y / params.cloudGridSpacing - offsetY;
+    double gz = position.z / params.cloudGridSpacing - offsetZ;
+    gx = fmax(0.0, fmin(gx, static_cast<double>(nx - 1)));
+    gy = fmax(0.0, fmin(gy, static_cast<double>(ny - 1)));
+    gz = fmax(0.0, fmin(gz, static_cast<double>(nz - 1)));
+    const int x0 = static_cast<int>(floor(gx));
+    const int y0 = static_cast<int>(floor(gy));
+    const int z0 = static_cast<int>(floor(gz));
+    const int x1 = min(x0 + 1, nx - 1);
+    const int y1 = min(y0 + 1, ny - 1);
+    const int z1 = min(z0 + 1, nz - 1);
+    const double tx = gx - x0;
+    const double ty = gy - y0;
+    const double tz = gz - z0;
+    const double low =
+        (cloudFieldAt(field, x0, y0, z0, nx, ny) * (1.0 - tx) +
+         cloudFieldAt(field, x1, y0, z0, nx, ny) * tx) *
+            (1.0 - ty) +
+        (cloudFieldAt(field, x0, y1, z0, nx, ny) * (1.0 - tx) +
+         cloudFieldAt(field, x1, y1, z0, nx, ny) * tx) * ty;
+    const double high =
+        (cloudFieldAt(field, x0, y0, z1, nx, ny) * (1.0 - tx) +
+         cloudFieldAt(field, x1, y0, z1, nx, ny) * tx) *
+            (1.0 - ty) +
+        (cloudFieldAt(field, x0, y1, z1, nx, ny) * (1.0 - tx) +
+         cloudFieldAt(field, x1, y1, z1, nx, ny) * tx) * ty;
+    return low * (1.0 - tz) + high * tz;
+}
+
+__device__ double3 sampleMacVelocity(const double* velocityX,
+                                     const double* velocityY,
+                                     const double* velocityZ,
+                                     double3 position,
+                                     const DeviceParams& params) {
+    return make_double3(
+        sampleField(velocityX, params.cloudNx + 1, params.cloudNy,
+                    params.cloudNz, 0.0, 0.5, 0.5, position, params),
+        sampleField(velocityY, params.cloudNx, params.cloudNy + 1,
+                    params.cloudNz, 0.5, 0.0, 0.5, position, params),
+        sampleField(velocityZ, params.cloudNx, params.cloudNy,
+                    params.cloudNz + 1, 0.5, 0.5, 0.0, position, params));
+}
+
+__global__ void markCloudSolids(unsigned char* solids, int count,
+                                DeviceParams params) {
+    const int i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i >= count)
+        return;
+    const int x = i % params.cloudNx;
+    const int y = (i / params.cloudNx) % params.cloudNy;
+    const int z = i / (params.cloudNx * params.cloudNy);
+    const float3 center = make_float3(
+        static_cast<float>((x + 0.5) * params.cloudGridSpacing),
+        static_cast<float>((y + 0.5) * params.cloudGridSpacing),
+        static_cast<float>((z + 0.5) * params.cloudGridSpacing));
+    float3 closest, normal;
+    solids[i] = insideSolid(center, params, closest, normal);
+}
+
+__global__ void computeCloudPressureDiagonal(const unsigned char* solids,
+                                             double* diagonal, int count,
+                                             DeviceParams params) {
+    const int i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i >= count)
+        return;
+    if (solids[i]) {
+        diagonal[i] = 0.0;
+        return;
+    }
+    const int x = i % params.cloudNx;
+    const int y = (i / params.cloudNx) % params.cloudNy;
+    const int z = i / (params.cloudNx * params.cloudNy);
+    int neighbors = 0;
+    neighbors += cloudCellType(x - 1, y, z, solids, params) != 1;
+    neighbors += cloudCellType(x + 1, y, z, solids, params) != 1;
+    neighbors += cloudCellType(x, y - 1, z, solids, params) != 1;
+    neighbors += cloudCellType(x, y + 1, z, solids, params) != 1;
+    neighbors += cloudCellType(x, y, z - 1, solids, params) != 1;
+    neighbors += cloudCellType(x, y, z + 1, solids, params) != 1;
+    diagonal[i] = max(neighbors, 1);
+}
+
+__global__ void applyCloudSources(const CloudCell* sources,
+                                  const unsigned char* solids,
+                                  double* density, int count,
+                                  DeviceParams params) {
+    const int i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i >= count || solids[i])
+        return;
+    density[i] = fmax(density[i],
+                      params.cloudBeta * sources[i].sprayCount);
+}
+
+__global__ void applySprayFaceSources(double* velocity,
+                                      const CloudCell* sources,
+                                      const unsigned char* solids,
+                                      int axis, int count,
+                                      DeviceParams params) {
+    const int index = blockIdx.x * blockDim.x + threadIdx.x;
+    if (index >= count)
+        return;
+    int nx, ny, nz;
+    cloudFaceDimensions(axis, params, nx, ny, nz);
+    const int i = index % nx;
+    const int j = (index / nx) % ny;
+    const int k = index / (nx * ny);
+    const int lowX = i - (axis == 0);
+    const int lowY = j - (axis == 1);
+    const int lowZ = k - (axis == 2);
+    int neighbors = 0;
+    double velocitySum = 0.0;
+    if (cloudCellType(lowX, lowY, lowZ, solids, params) == 0) {
+        const CloudCell& cell = sources[cloudCellIndex(lowX, lowY, lowZ, params)];
+        neighbors += cell.sprayCount;
+        velocitySum += axis == 0 ? cell.sprayVelocityX :
+                       axis == 1 ? cell.sprayVelocityY : cell.sprayVelocityZ;
+    }
+    if (cloudCellType(i, j, k, solids, params) == 0) {
+        const CloudCell& cell = sources[cloudCellIndex(i, j, k, params)];
+        neighbors += cell.sprayCount;
+        velocitySum += axis == 0 ? cell.sprayVelocityX :
+                       axis == 1 ? cell.sprayVelocityY : cell.sprayVelocityZ;
+    }
+    if (neighbors > 0)
+        velocity[index] = velocitySum / neighbors;
+}
+
+__global__ void addCloudBuoyancy(double* velocityY,
+                                 const unsigned char* solids,
+                                 const double* density, int count,
+                                 DeviceParams params) {
+    const int index = blockIdx.x * blockDim.x + threadIdx.x;
+    if (index >= count)
+        return;
+    const int nx = params.cloudNx;
+    const int ny = params.cloudNy + 1;
+    const int i = index % nx;
+    const int j = (index / nx) % ny;
+    const int k = index / (nx * ny);
+    const int lowType = cloudCellType(i, j - 1, k, solids, params);
+    const int highType = cloudCellType(i, j, k, solids, params);
+    const double lowDensity = lowType == 0
+        ? density[cloudCellIndex(i, j - 1, k, params)] : 0.0;
+    const double highDensity = highType == 0
+        ? density[cloudCellIndex(i, j, k, params)] : 0.0;
+    velocityY[index] += params.cloudDt * params.cloudBuoyancy *
+                        0.5 * (lowDensity + highDensity);
+}
+
+__global__ void enforceCloudBoundaries(double* velocity,
+                                       const unsigned char* solids,
+                                       int axis, int count,
+                                       DeviceParams params) {
+    const int index = blockIdx.x * blockDim.x + threadIdx.x;
+    if (index >= count)
+        return;
+    int nx, ny, nz;
+    cloudFaceDimensions(axis, params, nx, ny, nz);
+    const int i = index % nx;
+    const int j = (index / nx) % ny;
+    const int k = index / (nx * ny);
+    const int lowX = i - (axis == 0);
+    const int lowY = j - (axis == 1);
+    const int lowZ = k - (axis == 2);
+    if (cloudCellType(lowX, lowY, lowZ, solids, params) == 1 ||
+        cloudCellType(i, j, k, solids, params) == 1)
+        velocity[index] = 0.0;
+}
+
+__global__ void advectCloudVelocity(const double* velocityX,
+                                    const double* velocityY,
+                                    const double* velocityZ,
+                                    double* velocityNew,
+                                    const unsigned char* solids,
+                                    int axis, int count,
+                                    DeviceParams params) {
+    const int index = blockIdx.x * blockDim.x + threadIdx.x;
+    if (index >= count)
+        return;
+    int nx, ny, nz;
+    cloudFaceDimensions(axis, params, nx, ny, nz);
+    const int i = index % nx;
+    const int j = (index / nx) % ny;
+    const int k = index / (nx * ny);
+    const double offsetX = axis == 0 ? 0.0 : 0.5;
+    const double offsetY = axis == 1 ? 0.0 : 0.5;
+    const double offsetZ = axis == 2 ? 0.0 : 0.5;
+    const double h = params.cloudGridSpacing;
+    const double3 position = make_double3(
+        (i + offsetX) * h, (j + offsetY) * h, (k + offsetZ) * h);
+    const double3 airVelocity = sampleMacVelocity(
+        velocityX, velocityY, velocityZ, position, params);
+    const double3 from = make_double3(
+        position.x - params.cloudDt * airVelocity.x,
+        position.y - params.cloudDt * airVelocity.y,
+        position.z - params.cloudDt * airVelocity.z);
+    const double* source = axis == 0 ? velocityX :
+                           axis == 1 ? velocityY : velocityZ;
+    velocityNew[index] = sampleField(source, nx, ny, nz, offsetX, offsetY,
+                                     offsetZ, from, params);
+}
+
+__global__ void computeCloudDivergence(const double* velocityX,
+                                       const double* velocityY,
+                                       const double* velocityZ,
+                                       const unsigned char* solids,
+                                       double* divergence, int count,
+                                       DeviceParams params) {
+    const int i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i >= count)
+        return;
+    if (solids[i]) {
+        divergence[i] = 0.0;
+        return;
+    }
+    const int x = i % params.cloudNx;
+    const int y = (i / params.cloudNx) % params.cloudNy;
+    const int z = i / (params.cloudNx * params.cloudNy);
+    const int xFace = x + (params.cloudNx + 1) * (y + params.cloudNy * z);
+    const int yFace = x + params.cloudNx * (y + (params.cloudNy + 1) * z);
+    const int zFace = x + params.cloudNx * (y + params.cloudNy * z);
+    divergence[i] = (
+        velocityX[xFace + 1] - velocityX[xFace] +
+        velocityY[yFace + params.cloudNx] - velocityY[yFace] +
+        velocityZ[zFace + params.cloudNx * params.cloudNy] -
+        velocityZ[zFace]) / params.cloudGridSpacing;
+}
+
+__global__ void buildCloudPressureRhs(const double* divergence,
+                                      const unsigned char* solids,
+                                      double* pressure, double* rhs,
+                                      int count, DeviceParams params) {
+    const int i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i >= count)
+        return;
+    if (solids[i]) {
+        pressure[i] = 0.0;
+        rhs[i] = 0.0;
+        return;
+    }
+    rhs[i] = -(params.cloudRhoAir * params.cloudGridSpacing *
+               params.cloudGridSpacing / params.cloudDt) * divergence[i];
+}
+
+__global__ void applyCloudPressureMatrix(const double* pressure,
+                                         const double* diagonal,
+                                         const unsigned char* solids,
+                                         double* result, int count,
+                                         DeviceParams params) {
+    const int i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i >= count)
+        return;
+    if (solids[i]) {
+        result[i] = 0.0;
+        return;
+    }
+    const int x = i % params.cloudNx;
+    const int y = (i / params.cloudNx) % params.cloudNy;
+    const int z = i / (params.cloudNx * params.cloudNy);
+    double value = diagonal[i] * pressure[i];
+    if (cloudCellType(x - 1, y, z, solids, params) == 0)
+        value -= pressure[cloudCellIndex(x - 1, y, z, params)];
+    if (cloudCellType(x + 1, y, z, solids, params) == 0)
+        value -= pressure[cloudCellIndex(x + 1, y, z, params)];
+    if (cloudCellType(x, y - 1, z, solids, params) == 0)
+        value -= pressure[cloudCellIndex(x, y - 1, z, params)];
+    if (cloudCellType(x, y + 1, z, solids, params) == 0)
+        value -= pressure[cloudCellIndex(x, y + 1, z, params)];
+    if (cloudCellType(x, y, z - 1, solids, params) == 0)
+        value -= pressure[cloudCellIndex(x, y, z - 1, params)];
+    if (cloudCellType(x, y, z + 1, solids, params) == 0)
+        value -= pressure[cloudCellIndex(x, y, z + 1, params)];
+    result[i] = value;
+}
+
+__global__ void initializeCloudResidual(const double* rhs,
+                                        const double* matrixProduct,
+                                        const unsigned char* solids,
+                                        double* residual, int count) {
+    const int i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i < count)
+        residual[i] = solids[i] ? 0.0 : rhs[i] - matrixProduct[i];
+}
+
+__global__ void applyCloudPreconditioner(const double* residual,
+                                         const double* diagonal,
+                                         const unsigned char* solids,
+                                         double* preconditioned, int count) {
+    const int i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i < count)
+        preconditioned[i] = solids[i] ? 0.0 : residual[i] / diagonal[i];
+}
+
+__global__ void initializeCloudDirection(const double* preconditioned,
+                                         double* direction, int count) {
+    const int i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i < count)
+        direction[i] = preconditioned[i];
+}
+
+__global__ void updateCloudSolutionAndResidual(double* pressure,
+                                               double* residual,
+                                               const double* direction,
+                                               const double* matrixProduct,
+                                               double alpha, int count) {
+    const int i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i < count) {
+        pressure[i] += alpha * direction[i];
+        residual[i] -= alpha * matrixProduct[i];
+    }
+}
+
+__global__ void updateCloudDirection(double* direction,
+                                     const double* preconditioned,
+                                     double beta, int count) {
+    const int i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i < count)
+        direction[i] = preconditioned[i] + beta * direction[i];
+}
+
+__global__ void makeCloudDotProducts(const double* a, const double* b,
+                                     double* products, int count) {
+    const int i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i < count)
+        products[i] = a[i] * b[i];
+}
+
+__global__ void subtractCloudPressureGradient(double* velocity,
+                                              const double* pressure,
+                                              const unsigned char* solids,
+                                              int axis, int count,
+                                              DeviceParams params) {
+    const int index = blockIdx.x * blockDim.x + threadIdx.x;
+    if (index >= count)
+        return;
+    int nx, ny, nz;
+    cloudFaceDimensions(axis, params, nx, ny, nz);
+    const int i = index % nx;
+    const int j = (index / nx) % ny;
+    const int k = index / (nx * ny);
+    const int lowX = i - (axis == 0);
+    const int lowY = j - (axis == 1);
+    const int lowZ = k - (axis == 2);
+    const int lowType = cloudCellType(lowX, lowY, lowZ, solids, params);
+    const int highType = cloudCellType(i, j, k, solids, params);
+    const double lowPressure = lowType == 0
+        ? pressure[cloudCellIndex(lowX, lowY, lowZ, params)] : 0.0;
+    const double highPressure = highType == 0
+        ? pressure[cloudCellIndex(i, j, k, params)] : 0.0;
+    velocity[index] -= (params.cloudDt /
+                        (params.cloudRhoAir * params.cloudGridSpacing)) *
+                       (highPressure - lowPressure);
+}
+
+__global__ void advectCloudDensity(const double* density,
+                                   double* densityNew,
+                                   const double* velocityX,
+                                   const double* velocityY,
+                                   const double* velocityZ,
+                                   const unsigned char* solids,
+                                   int count, DeviceParams params) {
+    const int i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i >= count)
+        return;
+    if (solids[i]) {
+        densityNew[i] = 0.0;
+        return;
+    }
+    const int x = i % params.cloudNx;
+    const int y = (i / params.cloudNx) % params.cloudNy;
+    const int z = i / (params.cloudNx * params.cloudNy);
+    const double h = params.cloudGridSpacing;
+    const double3 position = make_double3(
+        (x + 0.5) * h, (y + 0.5) * h, (z + 0.5) * h);
+    const double3 velocity = sampleMacVelocity(
+        velocityX, velocityY, velocityZ, position, params);
+    const double3 from = make_double3(
+        position.x - params.cloudDt * velocity.x,
+        position.y - params.cloudDt * velocity.y,
+        position.z - params.cloudDt * velocity.z);
+    if (from.x < 0.0 || from.y < 0.0 || from.z < 0.0 ||
+        from.x > params.cloudNx * h ||
+        from.y > params.cloudNy * h ||
+        from.z > params.cloudNz * h) {
+        densityNew[i] = 0.0;
+        return;
+    }
+    densityNew[i] = sampleField(
+        density, params.cloudNx, params.cloudNy, params.cloudNz,
+        0.5, 0.5, 0.5, from, params) *
+        exp(-params.cloudDt / params.cloudLifetime);
+}
+
+__global__ void cellCenteredCloudVelocity(const double* velocityX,
+                                          const double* velocityY,
+                                          const double* velocityZ,
+                                          float* output, int count,
+                                          DeviceParams params) {
+    const int i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i >= count)
+        return;
+    const int x = i % params.cloudNx;
+    const int y = (i / params.cloudNx) % params.cloudNy;
+    const int z = i / (params.cloudNx * params.cloudNy);
+    const int xFace = x + (params.cloudNx + 1) * (y + params.cloudNy * z);
+    const int yFace = x + params.cloudNx * (y + (params.cloudNy + 1) * z);
+    const int zFace = x + params.cloudNx * (y + params.cloudNy * z);
+    output[3 * i] =
+        static_cast<float>(0.5 * (velocityX[xFace] + velocityX[xFace + 1]));
+    output[3 * i + 1] =
+        static_cast<float>(0.5 * (velocityY[yFace] +
+                                  velocityY[yFace + params.cloudNx]));
+    output[3 * i + 2] =
+        static_cast<float>(0.5 * (velocityZ[zFace] +
+                                  velocityZ[zFace + params.cloudNx *
+                                                      params.cloudNy]));
 }
 
 __device__ bool segmentIntersectsSolid(float3 from, float3 to,
@@ -520,49 +921,75 @@ __device__ bool segmentIntersectsSolid(float3 from, float3 to,
 }
 
 __global__ void integrateSpray(SprayParticle* spray, int count,
-                               const CloudCell* cloud,
+                               const double* velocityX,
+                               const double* velocityY,
+                               const double* velocityZ,
                                DeviceParams params) {
     const int i = blockIdx.x * blockDim.x + threadIdx.x;
     if (i >= count)
         return;
     SprayParticle& particle = spray[i];
-    particle.age += params.dt;
-    const float3 from = make_float3(particle.x, particle.y, particle.z);
-    float3 velocity = make_float3(particle.vx, particle.vy, particle.vz);
-    const float3 airVelocity = sampleCloudVelocity(cloud, from, params);
-    const float3 relativeVelocity = sub3(velocity, airVelocity);
-    const float diameter = params.spacing;
-    const float radius = 0.5f * diameter;
-    const float volume = kPi * diameter * diameter * diameter / 6.0f;
-    const float area = kPi * radius * radius;
-    const float dragFactor = -0.5f * area * params.airDensity * params.drag *
-        length3(relativeVelocity) / (params.rho0 * volume);
-    const float3 buoyancy = mul3(
-        make_float3(params.gravityX, params.gravityY, params.gravityZ),
-        1.0f - params.airDensity / params.rho0);
-    velocity = add3(velocity,
-                    mul3(add3(buoyancy, mul3(relativeVelocity, dragFactor)),
-                         params.dt));
-    const float3 proposed = add3(from, mul3(velocity, params.dt));
+    particle.age += static_cast<float>(params.cloudDt);
+    const double3 from = make_double3(particle.x, particle.y, particle.z);
+    double3 velocity = make_double3(particle.vx, particle.vy, particle.vz);
+    const double3 airVelocity = sampleMacVelocity(
+        velocityX, velocityY, velocityZ, from, params);
+    const double3 relativeVelocity = make_double3(
+        velocity.x - airVelocity.x,
+        velocity.y - airVelocity.y,
+        velocity.z - airVelocity.z);
+    const double diameter = params.spacing;
+    const double radius = 0.5 * diameter;
+    const double volume = kPiDouble * diameter * diameter * diameter / 6.0;
+    const double area = kPiDouble * radius * radius;
+    const double relativeSpeed = sqrt(
+        relativeVelocity.x * relativeVelocity.x +
+        relativeVelocity.y * relativeVelocity.y +
+        relativeVelocity.z * relativeVelocity.z);
+    const double dragFactor =
+        -0.5 * area * params.airDensity * params.drag * relativeSpeed /
+        (params.rho0 * volume);
+    velocity.x += (
+        params.gravityX * (1.0 - params.airDensity / params.rho0) +
+        relativeVelocity.x * dragFactor) * params.cloudDt;
+    velocity.y += (
+        params.gravityY * (1.0 - params.airDensity / params.rho0) +
+        relativeVelocity.y * dragFactor) * params.cloudDt;
+    velocity.z += (
+        params.gravityZ * (1.0 - params.airDensity / params.rho0) +
+        relativeVelocity.z * dragFactor) * params.cloudDt;
+    const double3 proposed = make_double3(
+        from.x + velocity.x * params.cloudDt,
+        from.y + velocity.y * params.cloudDt,
+        from.z + velocity.z * params.cloudDt);
     float3 closest, normal;
-    if (segmentIntersectsSolid(from, proposed, params, closest, normal) ||
-        insideSolid(proposed, params, closest, normal)) {
-        const float normalVelocity = dot3(velocity, normal);
+    const float3 fromFloat = make_float3(
+        static_cast<float>(from.x), static_cast<float>(from.y),
+        static_cast<float>(from.z));
+    const float3 proposedFloat = make_float3(
+        static_cast<float>(proposed.x), static_cast<float>(proposed.y),
+        static_cast<float>(proposed.z));
+    float3 velocityFloat = make_float3(
+        static_cast<float>(velocity.x), static_cast<float>(velocity.y),
+        static_cast<float>(velocity.z));
+    if (segmentIntersectsSolid(fromFloat, proposedFloat, params, closest, normal) ||
+        insideSolid(proposedFloat, params, closest, normal)) {
+        const float normalVelocity = dot3(velocityFloat, normal);
         if (normalVelocity < 0.0f)
-            velocity = sub3(
-                velocity,
+            velocityFloat = sub3(
+                velocityFloat,
                 mul3(normal, (1.0f + params.wallDamping) * normalVelocity));
         particle.x = closest.x;
         particle.y = closest.y;
         particle.z = closest.z;
     } else {
-        particle.x = proposed.x;
-        particle.y = proposed.y;
-        particle.z = proposed.z;
+        particle.x = proposedFloat.x;
+        particle.y = proposedFloat.y;
+        particle.z = proposedFloat.z;
     }
-    particle.vx = velocity.x;
-    particle.vy = velocity.y;
-    particle.vz = velocity.z;
+    particle.vx = velocityFloat.x;
+    particle.vy = velocityFloat.y;
+    particle.vz = velocityFloat.z;
 }
 
 __global__ void markSprayToKeep(const SprayParticle* spray, int count,
@@ -588,9 +1015,9 @@ __global__ void splatSpray(const SprayParticle* spray, int count,
     if (i >= count)
         return;
     const SprayParticle& particle = spray[i];
-    const float gx = particle.x / params.gridSpacing;
-    const float gy = particle.y / params.gridSpacing;
-    const float gz = particle.z / params.gridSpacing;
+    const double gx = particle.x / params.cloudGridSpacing;
+    const double gy = particle.y / params.cloudGridSpacing;
+    const double gz = particle.z / params.cloudGridSpacing;
     if (!(gx >= 0.0f && gx < params.cloudNx &&
           gy >= 0.0f && gy < params.cloudNy &&
           gz >= 0.0f && gz < params.cloudNz))
@@ -601,35 +1028,6 @@ __global__ void splatSpray(const SprayParticle* spray, int count,
     atomicAdd(&cells[cell].sprayVelocityX, particle.vx);
     atomicAdd(&cells[cell].sprayVelocityY, particle.vy);
     atomicAdd(&cells[cell].sprayVelocityZ, particle.vz);
-}
-
-__global__ void finalizeCloudSources(CloudCell* cells, int count,
-                                     DeviceParams params) {
-    const int i = blockIdx.x * blockDim.x + threadIdx.x;
-    if (i >= count)
-        return;
-    CloudCell& cell = cells[i];
-    const int x = i % params.cloudNx;
-    const int y = (i / params.cloudNx) % params.cloudNy;
-    const int z = i / (params.cloudNx * params.cloudNy);
-    const float3 center = make_float3(
-        (x + 0.5f) * params.gridSpacing,
-        (y + 0.5f) * params.gridSpacing,
-        (z + 0.5f) * params.gridSpacing);
-    float3 closest, normal;
-    cell.density = insideSolid(center, params, closest, normal)
-        ? 0.0f
-        : params.beta * cell.sprayCount;
-    if (cell.sprayCount > 0) {
-        const float inverseCount = 1.0f / cell.sprayCount;
-        cell.velocityX = cell.sprayVelocityX * inverseCount;
-        cell.velocityY = cell.sprayVelocityY * inverseCount;
-        cell.velocityZ = cell.sprayVelocityZ * inverseCount;
-    } else {
-        cell.velocityX = 0.0f;
-        cell.velocityY = 0.0f;
-        cell.velocityZ = 0.0f;
-    }
 }
 
 __global__ void maximumSpeed(Particle* particles, int count,
@@ -659,8 +1057,6 @@ DeviceParams makeDeviceParams(const Params& p, int cellsX, int cellsY,
     d.wallDamping = static_cast<float>(p.wallDamping);
     d.cflFactor = static_cast<float>(p.cflFactor);
     d.sprayLifetime = static_cast<float>(p.sprayLifetime);
-    d.beta = static_cast<float>(p.beta);
-    d.gridSpacing = static_cast<float>(p.gridH);
     d.cliffEdgeX = static_cast<float>(cliffEdgeX);
     d.gravityX = static_cast<float>(p.gravity.x());
     d.gravityY = static_cast<float>(p.gravity.y());
@@ -696,6 +1092,12 @@ DeviceParams makeDeviceParams(const Params& p, int cellsX, int cellsY,
     d.cloudNy = p.ny;
     d.cloudNz = p.nz;
     d.maxSpray = static_cast<int>(p.maxSpray);
+    d.cloudDt = dt;
+    d.cloudGridSpacing = p.gridH;
+    d.cloudRhoAir = p.rhoAir;
+    d.cloudBeta = p.beta;
+    d.cloudBuoyancy = p.cloudBuoyancy;
+    d.cloudLifetime = p.cloudLifetime;
     return d;
 }
 
@@ -721,6 +1123,26 @@ struct CudaBackend::Impl {
     SprayParticle* sprays = nullptr;
     SprayParticle* compactedSprays = nullptr;
     CloudCell* cloudCells = nullptr;
+    unsigned char* cloudSolids = nullptr;
+    double* cloudVelocityX = nullptr;
+    double* cloudVelocityY = nullptr;
+    double* cloudVelocityZ = nullptr;
+    double* cloudVelocityXNew = nullptr;
+    double* cloudVelocityYNew = nullptr;
+    double* cloudVelocityZNew = nullptr;
+    double* cloudDensity = nullptr;
+    double* cloudDensityNew = nullptr;
+    double* cloudPressure = nullptr;
+    double* cloudDivergence = nullptr;
+    double* cloudPressureDiagonal = nullptr;
+    double* cloudPressureRhs = nullptr;
+    double* cloudResidual = nullptr;
+    double* cloudDirection = nullptr;
+    double* cloudMatrixProduct = nullptr;
+    double* cloudPreconditioned = nullptr;
+    double* cloudDotProducts = nullptr;
+    double* cloudReductionResult = nullptr;
+    float* cloudVelocityView = nullptr;
     int* cellHeads = nullptr;
     int* nextParticle = nullptr;
     unsigned char* keepFlags = nullptr;
@@ -731,11 +1153,16 @@ struct CudaBackend::Impl {
     std::size_t selectStorageBytes = 0;
     void* spraySelectStorage = nullptr;
     std::size_t spraySelectStorageBytes = 0;
+    void* cloudReductionStorage = nullptr;
+    std::size_t cloudReductionStorageBytes = 0;
     std::size_t capacity = 0;
     int count = 0;
     int sprayCapacity = 0;
     int sprayCount = 0;
     int cloudCellCount = 0;
+    int cloudFaceXCount = 0;
+    int cloudFaceYCount = 0;
+    int cloudFaceZCount = 0;
     int cellsX = 0;
     int cellsY = 0;
     int cellsZ = 0;
@@ -746,6 +1173,7 @@ struct CudaBackend::Impl {
     mutable std::vector<float> stagedVelocities;
     mutable std::vector<float> stagedSprayPositions;
     mutable std::vector<float> stagedCloudDensity;
+    mutable std::vector<float> stagedCloudVelocity;
 
     Impl() {
         int countDevices = 0;
@@ -785,6 +1213,7 @@ struct CudaBackend::Impl {
     }
 
     void releaseState() {
+        if (cloudReductionStorage) cudaFree(cloudReductionStorage);
         if (spraySelectStorage) cudaFree(spraySelectStorage);
         if (selectStorage) cudaFree(selectStorage);
         if (selectedCount) cudaFree(selectedCount);
@@ -794,10 +1223,31 @@ struct CudaBackend::Impl {
         if (nextParticle) cudaFree(nextParticle);
         if (cellHeads) cudaFree(cellHeads);
         if (cloudCells) cudaFree(cloudCells);
+        if (cloudVelocityView) cudaFree(cloudVelocityView);
+        if (cloudReductionResult) cudaFree(cloudReductionResult);
+        if (cloudDotProducts) cudaFree(cloudDotProducts);
+        if (cloudPreconditioned) cudaFree(cloudPreconditioned);
+        if (cloudMatrixProduct) cudaFree(cloudMatrixProduct);
+        if (cloudDirection) cudaFree(cloudDirection);
+        if (cloudResidual) cudaFree(cloudResidual);
+        if (cloudPressureRhs) cudaFree(cloudPressureRhs);
+        if (cloudPressureDiagonal) cudaFree(cloudPressureDiagonal);
+        if (cloudDivergence) cudaFree(cloudDivergence);
+        if (cloudPressure) cudaFree(cloudPressure);
+        if (cloudDensityNew) cudaFree(cloudDensityNew);
+        if (cloudDensity) cudaFree(cloudDensity);
+        if (cloudVelocityZNew) cudaFree(cloudVelocityZNew);
+        if (cloudVelocityYNew) cudaFree(cloudVelocityYNew);
+        if (cloudVelocityXNew) cudaFree(cloudVelocityXNew);
+        if (cloudVelocityZ) cudaFree(cloudVelocityZ);
+        if (cloudVelocityY) cudaFree(cloudVelocityY);
+        if (cloudVelocityX) cudaFree(cloudVelocityX);
+        if (cloudSolids) cudaFree(cloudSolids);
         if (compactedSprays) cudaFree(compactedSprays);
         if (sprays) cudaFree(sprays);
         if (compacted) cudaFree(compacted);
         if (particles) cudaFree(particles);
+        cloudReductionStorage = nullptr;
         spraySelectStorage = nullptr;
         selectStorage = nullptr;
         selectedCount = nullptr;
@@ -807,6 +1257,26 @@ struct CudaBackend::Impl {
         nextParticle = nullptr;
         cellHeads = nullptr;
         cloudCells = nullptr;
+        cloudSolids = nullptr;
+        cloudVelocityX = nullptr;
+        cloudVelocityY = nullptr;
+        cloudVelocityZ = nullptr;
+        cloudVelocityXNew = nullptr;
+        cloudVelocityYNew = nullptr;
+        cloudVelocityZNew = nullptr;
+        cloudDensity = nullptr;
+        cloudDensityNew = nullptr;
+        cloudPressure = nullptr;
+        cloudDivergence = nullptr;
+        cloudPressureDiagonal = nullptr;
+        cloudPressureRhs = nullptr;
+        cloudResidual = nullptr;
+        cloudDirection = nullptr;
+        cloudMatrixProduct = nullptr;
+        cloudPreconditioned = nullptr;
+        cloudDotProducts = nullptr;
+        cloudReductionResult = nullptr;
+        cloudVelocityView = nullptr;
         compactedSprays = nullptr;
         sprays = nullptr;
         compacted = nullptr;
@@ -818,6 +1288,10 @@ struct CudaBackend::Impl {
         cloudCellCount = 0;
         selectStorageBytes = 0;
         spraySelectStorageBytes = 0;
+        cloudReductionStorageBytes = 0;
+        cloudFaceXCount = 0;
+        cloudFaceYCount = 0;
+        cloudFaceZCount = 0;
     }
 
     void allocateState(const Params& p, std::size_t initialCount,
@@ -827,12 +1301,14 @@ struct CudaBackend::Impl {
             p.spacing <= 0.0 || !std::isfinite(p.spacing) ||
             p.rho0 <= 0.0 || !std::isfinite(p.rho0) ||
             p.sprayLifetime < 0.0 || !std::isfinite(p.sprayLifetime) ||
+            p.cloudLifetime <= 0.0 || !std::isfinite(p.cloudLifetime) ||
             p.maxSpray > static_cast<std::size_t>(std::numeric_limits<int>::max()) ||
             p.nx <= 0 || p.ny <= 0 || p.nz <= 0 ||
             p.gridH <= 0.0 || !std::isfinite(p.gridH) ||
             p.beta < 0.0 || !std::isfinite(p.beta) ||
             !std::isfinite(p.Cr) || p.Cr < 0.0 ||
-            !std::isfinite(p.rhoAir) || p.rhoAir < 0.0 ||
+            !std::isfinite(p.rhoAir) || p.rhoAir <= 0.0 ||
+            !std::isfinite(p.cloudBuoyancy) ||
             !std::isfinite(p.wallDamping) || p.wallDamping < 0.0 ||
             !std::isfinite(p.cflFactor) || p.cflFactor <= 0.0 ||
             !std::isfinite(p.alphaIso) || !std::isfinite(p.alphaSur) ||
@@ -891,7 +1367,28 @@ struct CudaBackend::Impl {
             throw std::invalid_argument("CUDA cloud grid exceeds supported cell count");
         const std::size_t cloudCellCountValue =
             static_cast<std::size_t>(p.nx) * p.ny * p.nz;
+        if (cloudCellCountValue >
+            static_cast<std::size_t>(std::numeric_limits<int>::max() / 3)) {
+            throw std::invalid_argument(
+                "CUDA cloud grid exceeds supported view size");
+        }
         cloudCellCount = static_cast<int>(cloudCellCountValue);
+        const std::size_t cloudFaceXCountValue =
+            (static_cast<std::size_t>(p.nx) + 1) * p.ny * p.nz;
+        const std::size_t cloudFaceYCountValue =
+            static_cast<std::size_t>(p.nx) * (p.ny + 1) * p.nz;
+        const std::size_t cloudFaceZCountValue =
+            static_cast<std::size_t>(p.nx) * p.ny * (p.nz + 1);
+        const std::size_t maxInt =
+            static_cast<std::size_t>(std::numeric_limits<int>::max());
+        if (cloudFaceXCountValue > maxInt || cloudFaceYCountValue > maxInt ||
+            cloudFaceZCountValue > maxInt) {
+            throw std::invalid_argument(
+                "CUDA cloud face grid exceeds supported size");
+        }
+        cloudFaceXCount = static_cast<int>(cloudFaceXCountValue);
+        cloudFaceYCount = static_cast<int>(cloudFaceYCountValue);
+        cloudFaceZCount = static_cast<int>(cloudFaceZCountValue);
         sprayCapacity = std::max(1, static_cast<int>(p.maxSpray));
 
         checkCuda(cudaMalloc(&particles, capacity * sizeof(Particle)),
@@ -922,6 +1419,97 @@ struct CudaBackend::Impl {
         checkCuda(cudaMemset(cloudCells, 0,
                              cloudCellCountValue * sizeof(CloudCell)),
                   "initialize CUDA spray cloud sources");
+        checkCuda(cudaMalloc(&cloudSolids,
+                             cloudCellCountValue * sizeof(unsigned char)),
+                  "allocate CUDA cloud solid cells");
+        checkCuda(cudaMalloc(&cloudVelocityX,
+                             cloudFaceXCountValue * sizeof(double)),
+                  "allocate CUDA x-face cloud velocity");
+        checkCuda(cudaMalloc(&cloudVelocityY,
+                             cloudFaceYCountValue * sizeof(double)),
+                  "allocate CUDA y-face cloud velocity");
+        checkCuda(cudaMalloc(&cloudVelocityZ,
+                             cloudFaceZCountValue * sizeof(double)),
+                  "allocate CUDA z-face cloud velocity");
+        checkCuda(cudaMalloc(&cloudVelocityXNew,
+                             cloudFaceXCountValue * sizeof(double)),
+                  "allocate CUDA x-face advection buffer");
+        checkCuda(cudaMalloc(&cloudVelocityYNew,
+                             cloudFaceYCountValue * sizeof(double)),
+                  "allocate CUDA y-face advection buffer");
+        checkCuda(cudaMalloc(&cloudVelocityZNew,
+                             cloudFaceZCountValue * sizeof(double)),
+                  "allocate CUDA z-face advection buffer");
+        checkCuda(cudaMalloc(&cloudDensity,
+                             cloudCellCountValue * sizeof(double)),
+                  "allocate CUDA cloud density");
+        checkCuda(cudaMalloc(&cloudDensityNew,
+                             cloudCellCountValue * sizeof(double)),
+                  "allocate CUDA cloud density advection buffer");
+        checkCuda(cudaMalloc(&cloudPressure,
+                             cloudCellCountValue * sizeof(double)),
+                  "allocate CUDA cloud pressure");
+        checkCuda(cudaMalloc(&cloudDivergence,
+                             cloudCellCountValue * sizeof(double)),
+                  "allocate CUDA cloud divergence");
+        checkCuda(cudaMalloc(&cloudPressureDiagonal,
+                             cloudCellCountValue * sizeof(double)),
+                  "allocate CUDA cloud pressure diagonal");
+        checkCuda(cudaMalloc(&cloudPressureRhs,
+                             cloudCellCountValue * sizeof(double)),
+                  "allocate CUDA cloud pressure right hand side");
+        checkCuda(cudaMalloc(&cloudResidual,
+                             cloudCellCountValue * sizeof(double)),
+                  "allocate CUDA cloud pressure residual");
+        checkCuda(cudaMalloc(&cloudDirection,
+                             cloudCellCountValue * sizeof(double)),
+                  "allocate CUDA cloud pressure direction");
+        checkCuda(cudaMalloc(&cloudMatrixProduct,
+                             cloudCellCountValue * sizeof(double)),
+                  "allocate CUDA cloud pressure matrix product");
+        checkCuda(cudaMalloc(&cloudPreconditioned,
+                             cloudCellCountValue * sizeof(double)),
+                  "allocate CUDA cloud pressure preconditioned residual");
+        checkCuda(cudaMalloc(&cloudDotProducts,
+                             cloudCellCountValue * sizeof(double)),
+                  "allocate CUDA cloud pressure dot products");
+        checkCuda(cudaMalloc(&cloudReductionResult, sizeof(double)),
+                  "allocate CUDA cloud pressure reduction result");
+        checkCuda(cudaMalloc(&cloudVelocityView,
+                             cloudCellCountValue * 3 * sizeof(float)),
+                  "allocate CUDA cell-centered cloud velocity view");
+        checkCuda(cudaMemset(cloudVelocityX, 0,
+                             cloudFaceXCountValue * sizeof(double)),
+                  "initialize CUDA x-face cloud velocity");
+        checkCuda(cudaMemset(cloudVelocityY, 0,
+                             cloudFaceYCountValue * sizeof(double)),
+                  "initialize CUDA y-face cloud velocity");
+        checkCuda(cudaMemset(cloudVelocityZ, 0,
+                             cloudFaceZCountValue * sizeof(double)),
+                  "initialize CUDA z-face cloud velocity");
+        checkCuda(cudaMemset(cloudDensity, 0,
+                             cloudCellCountValue * sizeof(double)),
+                  "initialize CUDA cloud density");
+        checkCuda(cudaMemset(cloudPressure, 0,
+                             cloudCellCountValue * sizeof(double)),
+                  "initialize CUDA cloud pressure");
+        const int cloudBlocks =
+            (cloudCellCount + kBlockSize - 1) / kBlockSize;
+        DeviceParams cloudParams = makeDeviceParams(
+            p, cellsX, cellsY, cellsZ, p.dt, 1.0);
+        markCloudSolids<<<cloudBlocks, kBlockSize>>>(
+            cloudSolids, cloudCellCount, cloudParams);
+        checkLaunch("classify CUDA cloud solid cells");
+        computeCloudPressureDiagonal<<<cloudBlocks, kBlockSize>>>(
+            cloudSolids, cloudPressureDiagonal, cloudCellCount, cloudParams);
+        checkLaunch("build CUDA cloud pressure diagonal");
+        checkCuda(cub::DeviceReduce::Sum(
+                      nullptr, cloudReductionStorageBytes, cloudDotProducts,
+                      cloudReductionResult, cloudCellCount),
+                  "size CUDA cloud pressure reduction storage");
+        checkCuda(cudaMalloc(&cloudReductionStorage,
+                             cloudReductionStorageBytes),
+                  "allocate CUDA cloud pressure reduction storage");
         checkCuda(cudaMalloc(&maximumSpeedBits, sizeof(unsigned int)),
                   "allocate CUDA speed reduction");
         checkCuda(cudaMalloc(&selectedCount, sizeof(int)),
@@ -938,6 +1526,185 @@ struct CudaBackend::Impl {
                   "size CUDA spray compaction storage");
         checkCuda(cudaMalloc(&spraySelectStorage, spraySelectStorageBytes),
                   "allocate CUDA spray compaction storage");
+    }
+
+    double cloudDot(const double* left, const double* right) {
+        const int blocks = (cloudCellCount + kBlockSize - 1) / kBlockSize;
+        makeCloudDotProducts<<<blocks, kBlockSize>>>(
+            left, right, cloudDotProducts, cloudCellCount);
+        checkLaunch("prepare CUDA cloud pressure reduction");
+        checkCuda(cub::DeviceReduce::Sum(
+                      cloudReductionStorage, cloudReductionStorageBytes,
+                      cloudDotProducts, cloudReductionResult, cloudCellCount),
+                  "reduce CUDA cloud pressure dot product");
+        double result = 0.0;
+        checkCuda(cudaMemcpy(&result, cloudReductionResult, sizeof(result),
+                             cudaMemcpyDeviceToHost),
+                  "read CUDA cloud pressure dot product");
+        if (!std::isfinite(result))
+            throw std::runtime_error("CUDA cloud pressure reduction is non-finite");
+        return result;
+    }
+
+    void solveCloudPressure(const DeviceParams& deviceParams) {
+        constexpr int maximumIterations = 200;
+        constexpr double relativeTolerance = 1.0e-5;
+        const int blocks = (cloudCellCount + kBlockSize - 1) / kBlockSize;
+        computeCloudDivergence<<<blocks, kBlockSize>>>(
+            cloudVelocityX, cloudVelocityY, cloudVelocityZ, cloudSolids,
+            cloudDivergence, cloudCellCount, deviceParams);
+        checkLaunch("compute CUDA cloud divergence");
+        buildCloudPressureRhs<<<blocks, kBlockSize>>>(
+            cloudDivergence, cloudSolids, cloudPressure, cloudPressureRhs,
+            cloudCellCount, deviceParams);
+        checkLaunch("build CUDA cloud pressure right hand side");
+        applyCloudPressureMatrix<<<blocks, kBlockSize>>>(
+            cloudPressure, cloudPressureDiagonal, cloudSolids,
+            cloudMatrixProduct, cloudCellCount, deviceParams);
+        checkLaunch("apply CUDA cloud pressure matrix to warm start");
+        initializeCloudResidual<<<blocks, kBlockSize>>>(
+            cloudPressureRhs, cloudMatrixProduct, cloudSolids,
+            cloudResidual, cloudCellCount);
+        checkLaunch("initialize CUDA cloud pressure residual");
+
+        const double rhsNorm = std::sqrt(cloudDot(cloudPressureRhs,
+                                                  cloudPressureRhs));
+        double residualNorm = std::sqrt(cloudDot(cloudResidual,
+                                                 cloudResidual));
+        const double targetResidual =
+            relativeTolerance * std::max(rhsNorm, 1.0e-30);
+        if (residualNorm <= targetResidual)
+            return;
+
+        applyCloudPreconditioner<<<blocks, kBlockSize>>>(
+            cloudResidual, cloudPressureDiagonal, cloudSolids,
+            cloudPreconditioned, cloudCellCount);
+        checkLaunch("precondition CUDA cloud pressure residual");
+        initializeCloudDirection<<<blocks, kBlockSize>>>(
+            cloudPreconditioned, cloudDirection, cloudCellCount);
+        checkLaunch("initialize CUDA cloud pressure direction");
+        double residualPreconditioned =
+            cloudDot(cloudResidual, cloudPreconditioned);
+
+        for (int iteration = 0; iteration < maximumIterations; ++iteration) {
+            applyCloudPressureMatrix<<<blocks, kBlockSize>>>(
+                cloudDirection, cloudPressureDiagonal, cloudSolids,
+                cloudMatrixProduct, cloudCellCount, deviceParams);
+            checkLaunch("apply CUDA cloud pressure matrix");
+            const double denominator =
+                cloudDot(cloudDirection, cloudMatrixProduct);
+            if (denominator <= 0.0 ||
+                !std::isfinite(residualPreconditioned)) {
+                throw std::runtime_error(
+                    "CUDA cloud pressure CG encountered a non-positive direction");
+            }
+            const double alpha = residualPreconditioned / denominator;
+            updateCloudSolutionAndResidual<<<blocks, kBlockSize>>>(
+                cloudPressure, cloudResidual, cloudDirection,
+                cloudMatrixProduct, alpha, cloudCellCount);
+            checkLaunch("update CUDA cloud pressure solution");
+            residualNorm = std::sqrt(cloudDot(cloudResidual, cloudResidual));
+            if (residualNorm <= targetResidual)
+                return;
+
+            applyCloudPreconditioner<<<blocks, kBlockSize>>>(
+                cloudResidual, cloudPressureDiagonal, cloudSolids,
+                cloudPreconditioned, cloudCellCount);
+            checkLaunch("precondition CUDA cloud pressure residual");
+            const double nextResidualPreconditioned =
+                cloudDot(cloudResidual, cloudPreconditioned);
+            const double beta =
+                nextResidualPreconditioned / residualPreconditioned;
+            updateCloudDirection<<<blocks, kBlockSize>>>(
+                cloudDirection, cloudPreconditioned, beta, cloudCellCount);
+            checkLaunch("update CUDA cloud pressure direction");
+            residualPreconditioned = nextResidualPreconditioned;
+        }
+
+        throw std::runtime_error(
+            "CUDA cloud pressure CG did not converge within 200 iterations");
+    }
+
+    void advanceCloud(const DeviceParams& deviceParams) {
+        const int threads = kBlockSize;
+        const int cellBlocks = (cloudCellCount + threads - 1) / threads;
+        applyCloudSources<<<cellBlocks, threads>>>(
+            cloudCells, cloudSolids, cloudDensity, cloudCellCount,
+            deviceParams);
+        checkLaunch("apply CUDA spray cloud sources");
+
+        const int faceCounts[3] = {
+            cloudFaceXCount, cloudFaceYCount, cloudFaceZCount};
+        double* velocities[3] = {
+            cloudVelocityX, cloudVelocityY, cloudVelocityZ};
+        double* velocityBuffers[3] = {
+            cloudVelocityXNew, cloudVelocityYNew, cloudVelocityZNew};
+        for (int axis = 0; axis < 3; ++axis) {
+            const int faceBlocks =
+                (faceCounts[axis] + threads - 1) / threads;
+            applySprayFaceSources<<<faceBlocks, threads>>>(
+                velocities[axis], cloudCells, cloudSolids, axis,
+                faceCounts[axis], deviceParams);
+            checkLaunch("apply CUDA spray face velocities");
+        }
+
+        addCloudBuoyancy<<<
+            (cloudFaceYCount + threads - 1) / threads, threads>>>(
+            cloudVelocityY, cloudSolids, cloudDensity, cloudFaceYCount,
+            deviceParams);
+        checkLaunch("apply CUDA cloud buoyancy");
+        for (int axis = 0; axis < 3; ++axis) {
+            const int faceBlocks =
+                (faceCounts[axis] + threads - 1) / threads;
+            enforceCloudBoundaries<<<faceBlocks, threads>>>(
+                velocities[axis], cloudSolids, axis, faceCounts[axis],
+                deviceParams);
+            checkLaunch("enforce CUDA cloud boundaries before advection");
+        }
+
+        for (int axis = 0; axis < 3; ++axis) {
+            const int faceBlocks =
+                (faceCounts[axis] + threads - 1) / threads;
+            advectCloudVelocity<<<faceBlocks, threads>>>(
+                cloudVelocityX, cloudVelocityY, cloudVelocityZ,
+                velocityBuffers[axis], cloudSolids, axis, faceCounts[axis],
+                deviceParams);
+            checkLaunch("advect CUDA cloud velocity");
+        }
+        std::swap(cloudVelocityX, cloudVelocityXNew);
+        std::swap(cloudVelocityY, cloudVelocityYNew);
+        std::swap(cloudVelocityZ, cloudVelocityZNew);
+        velocities[0] = cloudVelocityX;
+        velocities[1] = cloudVelocityY;
+        velocities[2] = cloudVelocityZ;
+        for (int axis = 0; axis < 3; ++axis) {
+            const int faceBlocks =
+                (faceCounts[axis] + threads - 1) / threads;
+            enforceCloudBoundaries<<<faceBlocks, threads>>>(
+                velocities[axis], cloudSolids, axis, faceCounts[axis],
+                deviceParams);
+            checkLaunch("enforce CUDA cloud boundaries after advection");
+        }
+
+        solveCloudPressure(deviceParams);
+        for (int axis = 0; axis < 3; ++axis) {
+            const int faceBlocks =
+                (faceCounts[axis] + threads - 1) / threads;
+            subtractCloudPressureGradient<<<faceBlocks, threads>>>(
+                velocities[axis], cloudPressure, cloudSolids, axis,
+                faceCounts[axis], deviceParams);
+            checkLaunch("project CUDA cloud velocity");
+            enforceCloudBoundaries<<<faceBlocks, threads>>>(
+                velocities[axis], cloudSolids, axis, faceCounts[axis],
+                deviceParams);
+            checkLaunch("enforce CUDA cloud boundaries after projection");
+        }
+
+        advectCloudDensity<<<cellBlocks, threads>>>(
+            cloudDensity, cloudDensityNew, cloudVelocityX, cloudVelocityY,
+            cloudVelocityZ, cloudSolids, cloudCellCount, deviceParams);
+        checkLaunch("advect CUDA cloud density");
+        std::swap(cloudDensity, cloudDensityNew);
     }
 };
 
@@ -1004,6 +1771,7 @@ void CudaBackend::reset(const Params& params, const Scene& scene) {
     impl->stagedVelocities.clear();
     impl->stagedSprayPositions.clear();
     impl->stagedCloudDensity.clear();
+    impl->stagedCloudVelocity.clear();
 }
 
 void CudaBackend::step(const Params& params, const Scene& scene) {
@@ -1019,10 +1787,15 @@ void CudaBackend::step(const Params& params, const Scene& scene) {
     }
     if (params.sprayLifetime < 0.0 ||
         !std::isfinite(params.sprayLifetime) ||
+        params.dt <= 0.0 || !std::isfinite(params.dt) ||
+        params.cflFactor <= 0.0 || !std::isfinite(params.cflFactor) ||
         params.beta < 0.0 || !std::isfinite(params.beta) ||
         params.rho0 <= 0.0 || !std::isfinite(params.rho0) ||
         params.Cr < 0.0 || !std::isfinite(params.Cr) ||
-        params.rhoAir < 0.0 || !std::isfinite(params.rhoAir)) {
+        params.rhoAir <= 0.0 || !std::isfinite(params.rhoAir) ||
+        params.cloudLifetime <= 0.0 ||
+        !std::isfinite(params.cloudLifetime) ||
+        !std::isfinite(params.cloudBuoyancy)) {
         throw std::invalid_argument("Invalid CUDA spray simulation parameters");
     }
     impl->params = params;
@@ -1157,7 +1930,8 @@ void CudaBackend::step(const Params& params, const Scene& scene) {
         const int threads = kBlockSize;
         const int blocks = (impl->sprayCount + threads - 1) / threads;
         integrateSpray<<<blocks, threads>>>(
-            impl->sprays, impl->sprayCount, impl->cloudCells, deviceParams);
+            impl->sprays, impl->sprayCount, impl->cloudVelocityX,
+            impl->cloudVelocityY, impl->cloudVelocityZ, deviceParams);
         checkLaunch("integrate CUDA spray particles");
         markSprayToKeep<<<blocks, threads>>>(
             impl->sprays, impl->sprayCount, impl->sprayKeepFlags,
@@ -1186,11 +1960,7 @@ void CudaBackend::step(const Params& params, const Scene& scene) {
             impl->sprays, impl->sprayCount, impl->cloudCells, deviceParams);
         checkLaunch("splat CUDA spray into cloud sources");
     }
-    const int cloudBlocks =
-        (impl->cloudCellCount + kBlockSize - 1) / kBlockSize;
-    finalizeCloudSources<<<cloudBlocks, kBlockSize>>>(
-        impl->cloudCells, impl->cloudCellCount, deviceParams);
-    checkLaunch("finalize CUDA cloud sources");
+    impl->advanceCloud(deviceParams);
 }
 
 SimulationView CudaBackend::view() const {
@@ -1232,15 +2002,31 @@ SimulationView CudaBackend::view() const {
         impl->stagedSprayPositions[offset + 1] = p.y;
         impl->stagedSprayPositions[offset + 2] = p.z;
     }
-    std::vector<CloudCell> hostCloud(
+    const int cloudBlocks =
+        (impl->cloudCellCount + kBlockSize - 1) / kBlockSize;
+    cellCenteredCloudVelocity<<<cloudBlocks, kBlockSize>>>(
+        impl->cloudVelocityX, impl->cloudVelocityY, impl->cloudVelocityZ,
+        impl->cloudVelocityView, impl->cloudCellCount,
+        makeDeviceParams(impl->params, impl->cellsX, impl->cellsY,
+                         impl->cellsZ, impl->params.dt,
+                         impl->scene.cliffEdgeX()));
+    checkLaunch("prepare CUDA cloud velocity view");
+    std::vector<double> hostCloudDensity(
         static_cast<std::size_t>(impl->cloudCellCount));
-    checkCuda(cudaMemcpy(hostCloud.data(), impl->cloudCells,
-                         hostCloud.size() * sizeof(CloudCell),
+    checkCuda(cudaMemcpy(hostCloudDensity.data(), impl->cloudDensity,
+                         hostCloudDensity.size() * sizeof(double),
                          cudaMemcpyDeviceToHost),
               "stage CUDA cloud density view to host");
-    impl->stagedCloudDensity.resize(hostCloud.size());
-    for (std::size_t i = 0; i < hostCloud.size(); ++i)
-        impl->stagedCloudDensity[i] = hostCloud[i].density;
+    impl->stagedCloudDensity.resize(hostCloudDensity.size());
+    for (std::size_t i = 0; i < hostCloudDensity.size(); ++i)
+        impl->stagedCloudDensity[i] =
+            static_cast<float>(hostCloudDensity[i]);
+    impl->stagedCloudVelocity.resize(hostCloudDensity.size() * 3);
+    checkCuda(cudaMemcpy(impl->stagedCloudVelocity.data(),
+                         impl->cloudVelocityView,
+                         impl->stagedCloudVelocity.size() * sizeof(float),
+                         cudaMemcpyDeviceToHost),
+              "stage CUDA cloud velocity view to host");
 
     SimulationView result;
     result.waterPositions = {impl->stagedPositions.data(),
@@ -1251,6 +2037,8 @@ SimulationView CudaBackend::view() const {
                              impl->stagedSprayPositions.size(), MemorySpace::Host};
     result.cloudDensity = {impl->stagedCloudDensity.data(),
                            impl->stagedCloudDensity.size(), MemorySpace::Host};
+    result.cloudVelocity = {impl->stagedCloudVelocity.data(),
+                            impl->stagedCloudVelocity.size(), MemorySpace::Host};
     result.waterCount = static_cast<std::size_t>(impl->count);
     result.sprayCount = static_cast<std::size_t>(impl->sprayCount);
     result.cloudNx = impl->params.nx;
