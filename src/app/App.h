@@ -4,11 +4,14 @@
 #include "sim/Simulation.h"
 #include "sim/Types.h"
 
+#include <string>
+
 class App {
 public:
     App();
 
     bool available() const;
+    std::string unavailableReason() const;
     Params& params();
     const Params& params() const;
     void reset();

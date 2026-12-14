@@ -1,0 +1,839 @@
+#include "sim/backends/cuda/CudaBackend.h"
+
+#include <cuda_runtime.h>
+#include <cub/device/device_select.cuh>
+
+#include <algorithm>
+#include <bit>
+#include <cmath>
+#include <cstddef>
+#include <cstdint>
+#include <limits>
+#include <numeric>
+#include <stdexcept>
+#include <string>
+#include <utility>
+#include <vector>
+
+namespace {
+
+constexpr int kBlockSize = 128;
+constexpr float kPi = 3.14159265358979323846f;
+constexpr float kSdfEpsilon = 1.0e-4f;
+
+struct Particle {
+    float x, y, z;
+    float vx, vy, vz;
+    float ax, ay, az;
+    float density, pressure;
+    int type;
+};
+
+struct DeviceParams {
+    float dt, smoothingLength, mass;
+    float rho0, gasK, viscosity;
+    float rhoSurface, rhoIsolated;
+    float drag, airDensity, wallDamping, cflFactor;
+    float gravityX, gravityY, gravityZ;
+    float boxMinX, boxMinY, boxMinZ;
+    float boxMaxX, boxMaxY, boxMaxZ;
+    float spacing, flowX, flowY, flowZ;
+    float flowVelocityX, flowVelocityY, flowVelocityZ;
+    float inletLength, flowColumnGap, prefillLength;
+    float rockCenterX, rockCenterY, rockRadiusX, rockRadiusY;
+    int dim, flowParticleNumber, flowWidthNumber, maxParticles;
+    int cellsX, cellsY, cellsZ;
+};
+
+void checkCuda(cudaError_t status, const char* operation) {
+    if (status != cudaSuccess) {
+        throw std::runtime_error(std::string(operation) + ": " +
+                                 cudaGetErrorString(status));
+    }
+}
+
+void checkLaunch(const char* operation) {
+    checkCuda(cudaGetLastError(), operation);
+}
+
+__device__ float3 add3(float3 a, float3 b) {
+    return make_float3(a.x + b.x, a.y + b.y, a.z + b.z);
+}
+
+__device__ float3 sub3(float3 a, float3 b) {
+    return make_float3(a.x - b.x, a.y - b.y, a.z - b.z);
+}
+
+__device__ float3 mul3(float3 a, float scalar) {
+    return make_float3(a.x * scalar, a.y * scalar, a.z * scalar);
+}
+
+__device__ float dot3(float3 a, float3 b) {
+    return a.x * b.x + a.y * b.y + a.z * b.z;
+}
+
+__device__ float length3(float3 a) {
+    return sqrtf(dot3(a, a));
+}
+
+__device__ float3 positionOf(const Particle& p) {
+    return make_float3(p.x, p.y, p.z);
+}
+
+__device__ float3 velocityOf(const Particle& p) {
+    return make_float3(p.vx, p.vy, p.vz);
+}
+
+__device__ float basinFloorSdf(float3 p) {
+    return p.y - 0.2f;
+}
+
+__device__ float cliffSdf(float3 p) {
+    const float qx = fabsf(p.x - 0.5f) - 0.5f;
+    const float qy = fabsf(p.y - 1.6f) - 1.4f;
+    const float ox = fmaxf(qx, 0.0f);
+    const float oy = fmaxf(qy, 0.0f);
+    return sqrtf(ox * ox + oy * oy) + fminf(fmaxf(qx, qy), 0.0f);
+}
+
+__device__ float rockSdf(float3 p, const DeviceParams& params) {
+    const float dx = (p.x - params.rockCenterX) / params.rockRadiusX;
+    const float dy = (p.y - params.rockCenterY) / params.rockRadiusY;
+    return (sqrtf(dx * dx + dy * dy) - 1.0f) *
+           fminf(params.rockRadiusX, params.rockRadiusY);
+}
+
+__device__ float sceneSdf(float3 p, const DeviceParams& params) {
+    return fminf(fminf(basinFloorSdf(p), cliffSdf(p)),
+                 rockSdf(p, params));
+}
+
+__device__ bool insideSolid(float3 p, const DeviceParams& params,
+                            float3& closest, float3& normal) {
+    const float distance = sceneSdf(p, params);
+    if (distance >= 0.0f)
+        return false;
+
+    const float3 dx = make_float3(kSdfEpsilon, 0.0f, 0.0f);
+    const float3 dy = make_float3(0.0f, kSdfEpsilon, 0.0f);
+    const float3 dz = make_float3(0.0f, 0.0f, kSdfEpsilon);
+    float3 gradient = make_float3(
+        (sceneSdf(add3(p, dx), params) - sceneSdf(sub3(p, dx), params)) /
+            (2.0f * kSdfEpsilon),
+        (sceneSdf(add3(p, dy), params) - sceneSdf(sub3(p, dy), params)) /
+            (2.0f * kSdfEpsilon),
+        (sceneSdf(add3(p, dz), params) - sceneSdf(sub3(p, dz), params)) /
+            (2.0f * kSdfEpsilon));
+    const float gradientLength = length3(gradient);
+    normal = gradientLength > 1.0e-12f
+                 ? mul3(gradient, 1.0f / gradientLength)
+                 : make_float3(0.0f, 1.0f, 0.0f);
+    closest = sub3(p, mul3(normal, distance));
+    return true;
+}
+
+__device__ int linearCell(int x, int y, int z, const DeviceParams& params) {
+    return x + params.cellsX * (y + params.cellsY * z);
+}
+
+__device__ int cellIndex(float3 position, const DeviceParams& params) {
+    const float inverseCellSize = 1.0f / params.smoothingLength;
+    int x = static_cast<int>(floorf((position.x - params.boxMinX) * inverseCellSize));
+    int y = static_cast<int>(floorf((position.y - params.boxMinY) * inverseCellSize));
+    int z = static_cast<int>(floorf((position.z - params.boxMinZ) * inverseCellSize));
+    x = max(0, min(x, params.cellsX - 1));
+    y = max(0, min(y, params.cellsY - 1));
+    z = params.dim == 2 ? 0 : max(0, min(z, params.cellsZ - 1));
+    return linearCell(x, y, z, params);
+}
+
+__global__ void clearCellHeads(int* heads, int count) {
+    const int i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i < count)
+        heads[i] = -1;
+}
+
+__global__ void buildSpatialHash(const Particle* particles, int count,
+                                 int* heads, int* next,
+                                 DeviceParams params) {
+    const int i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i >= count)
+        return;
+    const int cell = cellIndex(positionOf(particles[i]), params);
+    next[i] = atomicExch(&heads[cell], i);
+}
+
+__device__ float densityKernel(float3 rij, float h, int dim) {
+    const float r2 = dot3(rij, rij);
+    if (r2 >= h * h)
+        return 0.0f;
+    const float pi = kPi;
+    const float coefficient = dim == 2
+        ? 4.0f / (pi * powf(h, 8.0f))
+        : 315.0f / (64.0f * pi * powf(h, 9.0f));
+    const float q = h * h - r2;
+    return coefficient * q * q * q;
+}
+
+__global__ void computeDensityPressure(Particle* particles, int count,
+                                       const int* heads, const int* next,
+                                       DeviceParams params) {
+    const int i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i >= count)
+        return;
+
+    const float3 position = positionOf(particles[i]);
+    int baseX = static_cast<int>(floorf((position.x - params.boxMinX) /
+                                        params.smoothingLength));
+    int baseY = static_cast<int>(floorf((position.y - params.boxMinY) /
+                                        params.smoothingLength));
+    int baseZ = static_cast<int>(floorf((position.z - params.boxMinZ) /
+                                        params.smoothingLength));
+    baseX = max(0, min(baseX, params.cellsX - 1));
+    baseY = max(0, min(baseY, params.cellsY - 1));
+    baseZ = params.dim == 2 ? 0 : max(0, min(baseZ, params.cellsZ - 1));
+
+    float density = 0.0f;
+    const int dzLimit = params.dim == 2 ? 0 : 1;
+    for (int dz = -dzLimit; dz <= dzLimit; ++dz)
+        for (int dy = -1; dy <= 1; ++dy)
+            for (int dx = -1; dx <= 1; ++dx) {
+                const int cx = baseX + dx;
+                const int cy = baseY + dy;
+                const int cz = baseZ + dz;
+                if (cx < 0 || cx >= params.cellsX ||
+                    cy < 0 || cy >= params.cellsY ||
+                    cz < 0 || cz >= params.cellsZ)
+                    continue;
+                int j = heads[linearCell(cx, cy, cz, params)];
+                while (j >= 0) {
+                    density += params.mass *
+                        densityKernel(sub3(position, positionOf(particles[j])),
+                                      params.smoothingLength, params.dim);
+                    j = next[j];
+                }
+            }
+
+    particles[i].density = density;
+    particles[i].pressure = density >= params.rho0
+        ? params.gasK * (density - params.rho0)
+        : 0.0f;
+    particles[i].type = density < params.rhoIsolated ? 2
+        : density < params.rhoSurface ? 1 : 0;
+}
+
+__device__ float pressureGradientKernel(float3 rij, float h, int dim) {
+    const float distance = length3(rij);
+    if (distance < 1.0e-9f || distance >= h)
+        return 0.0f;
+    const float coefficient = dim == 2
+        ? -30.0f / (kPi * powf(h, 5.0f))
+        : -45.0f / (kPi * powf(h, 6.0f));
+    const float q = h - distance;
+    return coefficient * q * q / distance;
+}
+
+__device__ float viscosityKernel(float3 rij, float h, int dim) {
+    const float distance = length3(rij);
+    if (distance >= h)
+        return 0.0f;
+    const float coefficient = dim == 2
+        ? 40.0f / (kPi * powf(h, 5.0f))
+        : 45.0f / (kPi * powf(h, 6.0f));
+    return coefficient * (h - distance);
+}
+
+__global__ void computeAcceleration(Particle* particles, int count,
+                                    const int* heads, const int* next,
+                                    DeviceParams params) {
+    const int i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i >= count)
+        return;
+
+    const Particle particle = particles[i];
+    const float3 position = positionOf(particle);
+    const float3 velocity = velocityOf(particle);
+    int baseX = static_cast<int>(floorf((position.x - params.boxMinX) /
+                                        params.smoothingLength));
+    int baseY = static_cast<int>(floorf((position.y - params.boxMinY) /
+                                        params.smoothingLength));
+    int baseZ = static_cast<int>(floorf((position.z - params.boxMinZ) /
+                                        params.smoothingLength));
+    baseX = max(0, min(baseX, params.cellsX - 1));
+    baseY = max(0, min(baseY, params.cellsY - 1));
+    baseZ = params.dim == 2 ? 0 : max(0, min(baseZ, params.cellsZ - 1));
+
+    float3 pressureGradient = make_float3(0.0f, 0.0f, 0.0f);
+    float3 velocityLaplacian = make_float3(0.0f, 0.0f, 0.0f);
+    const int dzLimit = params.dim == 2 ? 0 : 1;
+    for (int dz = -dzLimit; dz <= dzLimit; ++dz)
+        for (int dy = -1; dy <= 1; ++dy)
+            for (int dx = -1; dx <= 1; ++dx) {
+                const int cx = baseX + dx;
+                const int cy = baseY + dy;
+                const int cz = baseZ + dz;
+                if (cx < 0 || cx >= params.cellsX ||
+                    cy < 0 || cy >= params.cellsY ||
+                    cz < 0 || cz >= params.cellsZ)
+                    continue;
+                int j = heads[linearCell(cx, cy, cz, params)];
+                while (j >= 0) {
+                    const Particle neighbor = particles[j];
+                    const float3 rij = sub3(position, positionOf(neighbor));
+                    const float gradientWeight = pressureGradientKernel(
+                        rij, params.smoothingLength, params.dim);
+                    const float pressureFactor = params.mass *
+                        (particle.pressure + neighbor.pressure) /
+                        (2.0f * fmaxf(neighbor.density, 1.0e-12f));
+                    pressureGradient = add3(
+                        pressureGradient,
+                        mul3(rij, pressureFactor * gradientWeight));
+
+                    const float viscosityWeight = viscosityKernel(
+                        rij, params.smoothingLength, params.dim);
+                    const float viscosityFactor = params.mass /
+                        fmaxf(neighbor.density, 1.0e-12f) *
+                        viscosityWeight;
+                    velocityLaplacian = add3(
+                        velocityLaplacian,
+                        mul3(sub3(velocityOf(neighbor), velocity),
+                             viscosityFactor));
+                    j = next[j];
+                }
+            }
+
+    const float diameter = params.spacing;
+    const float volume = kPi * diameter * diameter * diameter / 6.0f;
+    const float radius = diameter * 0.5f;
+    const float dragFactor = -0.5f * kPi * radius * radius *
+        params.airDensity * params.drag * length3(velocity) /
+        (params.rho0 * volume);
+    const float3 airForce = mul3(velocity, dragFactor);
+    float3 force = make_float3(params.gravityX, params.gravityY,
+                               params.gravityZ);
+    force = add3(force, mul3(airForce, 1.0f));
+
+    const float inverseDensity = 1.0f /
+        fmaxf(particle.density, 1.0e-12f);
+    const float3 acceleration = add3(
+        add3(mul3(pressureGradient, -inverseDensity),
+             mul3(velocityLaplacian, params.viscosity)),
+        force);
+    particles[i].ax = acceleration.x;
+    particles[i].ay = acceleration.y;
+    particles[i].az = acceleration.z;
+}
+
+__global__ void injectParticles(Particle* particles, int start, int count,
+                                int capacity,
+                                DeviceParams params) {
+    const int index = blockIdx.x * blockDim.x + threadIdx.x;
+    if (index >= count || start + index >= capacity)
+        return;
+    const int layers = params.dim == 2 ? 1 : params.flowWidthNumber;
+    const int perColumn = layers * params.flowParticleNumber;
+    const int inColumn = perColumn > 0 ? index % perColumn : 0;
+    const int layer = inColumn / params.flowParticleNumber;
+    const int row = inColumn % params.flowParticleNumber;
+    Particle p{};
+    p.x = params.flowX;
+    p.y = params.flowY + row * params.spacing;
+    p.z = params.flowZ + layer * params.spacing;
+    p.vx = params.flowVelocityX;
+    p.vy = params.flowVelocityY;
+    p.vz = params.flowVelocityZ;
+    particles[start + index] = p;
+}
+
+__global__ void holdInlet(Particle* particles, int count, DeviceParams params) {
+    const int i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i >= count)
+        return;
+    const float yMin = params.flowY - 0.5f * params.spacing;
+    const float yMax = params.flowY +
+        (params.flowParticleNumber - 0.5f) * params.spacing;
+    Particle& p = particles[i];
+    if (p.x < params.flowX + params.inletLength &&
+        p.y > yMin && p.y < yMax) {
+        p.vx = params.flowVelocityX;
+        p.vy = params.flowVelocityY;
+        p.vz = params.flowVelocityZ;
+    }
+}
+
+__global__ void integrateAndCollide(Particle* particles, int count,
+                                    DeviceParams params) {
+    const int i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i >= count)
+        return;
+    Particle& p = particles[i];
+    p.vx += p.ax * params.dt;
+    p.vy += p.ay * params.dt;
+    p.vz += p.az * params.dt;
+    p.x += p.vx * params.dt;
+    p.y += p.vy * params.dt;
+    p.z += p.vz * params.dt;
+
+    float* position[3] = {&p.x, &p.y, &p.z};
+    float* velocity[3] = {&p.vx, &p.vy, &p.vz};
+    const float minimum[3] = {params.boxMinX, params.boxMinY, params.boxMinZ};
+    const float maximum[3] = {params.boxMaxX, params.boxMaxY, params.boxMaxZ};
+    for (int axis = 0; axis < params.dim; ++axis) {
+        if (*position[axis] < minimum[axis]) {
+            *position[axis] = minimum[axis];
+            if (*velocity[axis] < 0.0f)
+                *velocity[axis] *= -params.wallDamping;
+        } else if (*position[axis] > maximum[axis]) {
+            *position[axis] = maximum[axis];
+            if (*velocity[axis] > 0.0f)
+                *velocity[axis] *= -params.wallDamping;
+        }
+    }
+
+    float3 closest, normal;
+    const float3 positionNow = positionOf(p);
+    if (insideSolid(positionNow, params, closest, normal)) {
+        p.x = closest.x;
+        p.y = closest.y;
+        p.z = closest.z;
+        const float3 velocityNow = velocityOf(p);
+        const float normalVelocity = dot3(velocityNow, normal);
+        if (normalVelocity < 0.0f) {
+            const float3 corrected = sub3(
+                velocityNow,
+                mul3(normal, (1.0f + params.wallDamping) * normalVelocity));
+            p.vx = corrected.x;
+            p.vy = corrected.y;
+            p.vz = corrected.z;
+        }
+    }
+}
+
+__global__ void maximumSpeed(Particle* particles, int count,
+                             unsigned int* maxBits) {
+    const int i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i >= count)
+        return;
+    const float speed = sqrtf(particles[i].vx * particles[i].vx +
+                              particles[i].vy * particles[i].vy +
+                              particles[i].vz * particles[i].vz);
+    atomicMax(maxBits, __float_as_uint(speed));
+}
+
+DeviceParams makeDeviceParams(const Params& p, int cellsX, int cellsY,
+                              int cellsZ, double dt) {
+    DeviceParams d{};
+    d.dt = static_cast<float>(dt);
+    d.smoothingLength = static_cast<float>(p.re());
+    d.mass = static_cast<float>(p.mass());
+    d.rho0 = static_cast<float>(p.rho0);
+    d.gasK = static_cast<float>(p.gasK);
+    d.viscosity = static_cast<float>(p.nu);
+    d.rhoSurface = static_cast<float>(p.rhoSur());
+    d.rhoIsolated = static_cast<float>(p.rhoIso());
+    d.drag = static_cast<float>(p.Cr);
+    d.airDensity = static_cast<float>(p.rhoAir);
+    d.wallDamping = static_cast<float>(p.wallDamping);
+    d.cflFactor = static_cast<float>(p.cflFactor);
+    d.gravityX = static_cast<float>(p.gravity.x());
+    d.gravityY = static_cast<float>(p.gravity.y());
+    d.gravityZ = static_cast<float>(p.gravity.z());
+    d.boxMinX = static_cast<float>(p.boxMin.x());
+    d.boxMinY = static_cast<float>(p.boxMin.y());
+    d.boxMinZ = static_cast<float>(p.boxMin.z());
+    d.boxMaxX = static_cast<float>(p.boxMax.x());
+    d.boxMaxY = static_cast<float>(p.boxMax.y());
+    d.boxMaxZ = static_cast<float>(p.boxMax.z());
+    d.spacing = static_cast<float>(p.spacing);
+    d.flowX = static_cast<float>(p.flowPos.x());
+    d.flowY = static_cast<float>(p.flowPos.y());
+    d.flowZ = static_cast<float>(p.flowPos.z());
+    d.flowVelocityX = static_cast<float>(p.flowVelocity.x());
+    d.flowVelocityY = static_cast<float>(p.flowVelocity.y());
+    d.flowVelocityZ = static_cast<float>(p.flowVelocity.z());
+    d.inletLength = static_cast<float>(p.flowInletLength);
+    d.flowColumnGap = static_cast<float>(p.flowColumnGap);
+    d.prefillLength = static_cast<float>(p.flowPrefillLength);
+    d.rockCenterX = 2.2f;
+    d.rockCenterY = 0.55f;
+    d.rockRadiusX = 0.45f;
+    d.rockRadiusY = 0.35f;
+    d.dim = p.dim;
+    d.flowParticleNumber = p.flowParticleNumber;
+    d.flowWidthNumber = p.flowWidthNumber;
+    d.maxParticles = static_cast<int>(p.maxParticles);
+    d.cellsX = cellsX;
+    d.cellsY = cellsY;
+    d.cellsZ = cellsZ;
+    return d;
+}
+
+int ceilCells(double extent, double cellSize) {
+    return std::max(1, static_cast<int>(std::ceil(extent / cellSize)));
+}
+
+} // namespace
+
+struct CudaBackend::Impl {
+    bool hasDevice = false;
+    std::string deviceError;
+    int device = 0;
+    Params params;
+    Scene scene;
+    Particle* particles = nullptr;
+    Particle* compacted = nullptr;
+    int* cellHeads = nullptr;
+    int* nextParticle = nullptr;
+    unsigned char* keepFlags = nullptr;
+    unsigned int* maximumSpeedBits = nullptr;
+    int* selectedCount = nullptr;
+    void* selectStorage = nullptr;
+    std::size_t selectStorageBytes = 0;
+    std::size_t capacity = 0;
+    int count = 0;
+    int cellsX = 0;
+    int cellsY = 0;
+    int cellsZ = 0;
+    float maximumSpeedValue = 0.0f;
+    double injectionInterval = 0.0;
+    double injectionClock = 0.0;
+    mutable std::vector<float> stagedPositions;
+    mutable std::vector<float> stagedVelocities;
+
+    Impl() {
+        int countDevices = 0;
+        const cudaError_t status = cudaGetDeviceCount(&countDevices);
+        if (status != cudaSuccess) {
+            deviceError = cudaGetErrorString(status);
+            cudaGetLastError();
+            return;
+        }
+        if (countDevices == 0) {
+            deviceError = "No CUDA device is available";
+            return;
+        }
+
+        cudaDeviceProp properties{};
+        const cudaError_t propertyStatus = cudaGetDeviceProperties(&properties, device);
+        if (propertyStatus != cudaSuccess) {
+            deviceError = cudaGetErrorString(propertyStatus);
+            cudaGetLastError();
+            return;
+        }
+        if (properties.major < 6) {
+            deviceError = "CUDA device compute capability 6.0 or newer is required";
+            return;
+        }
+        const cudaError_t setStatus = cudaSetDevice(device);
+        if (setStatus != cudaSuccess) {
+            deviceError = cudaGetErrorString(setStatus);
+            cudaGetLastError();
+            return;
+        }
+        hasDevice = true;
+    }
+
+    ~Impl() {
+        if (selectStorage) cudaFree(selectStorage);
+        if (selectedCount) cudaFree(selectedCount);
+        if (maximumSpeedBits) cudaFree(maximumSpeedBits);
+        if (keepFlags) cudaFree(keepFlags);
+        if (nextParticle) cudaFree(nextParticle);
+        if (cellHeads) cudaFree(cellHeads);
+        if (compacted) cudaFree(compacted);
+        if (particles) cudaFree(particles);
+    }
+
+    void releaseState() {
+        if (selectStorage) cudaFree(selectStorage);
+        if (selectedCount) cudaFree(selectedCount);
+        if (maximumSpeedBits) cudaFree(maximumSpeedBits);
+        if (keepFlags) cudaFree(keepFlags);
+        if (nextParticle) cudaFree(nextParticle);
+        if (cellHeads) cudaFree(cellHeads);
+        if (compacted) cudaFree(compacted);
+        if (particles) cudaFree(particles);
+        selectStorage = nullptr;
+        selectedCount = nullptr;
+        maximumSpeedBits = nullptr;
+        keepFlags = nullptr;
+        nextParticle = nullptr;
+        cellHeads = nullptr;
+        compacted = nullptr;
+        particles = nullptr;
+        capacity = 0;
+        count = 0;
+        selectStorageBytes = 0;
+    }
+
+    void allocateState(const Params& p, std::size_t initialCount,
+                       double interval) {
+        if (p.maxParticles == 0 ||
+            p.maxParticles > static_cast<std::size_t>(std::numeric_limits<int>::max()) ||
+            p.spacing <= 0.0 || p.dim < 2 || p.dim > 3 ||
+            p.flowParticleNumber <= 0 || p.flowWidthNumber <= 0 ||
+            p.dt <= 0.0 || !std::isfinite(p.dt) ||
+            p.boxMax.x() <= p.boxMin.x() ||
+            p.boxMax.y() <= p.boxMin.y() ||
+            (p.dim == 3 && p.boxMax.z() <= p.boxMin.z())) {
+            throw std::invalid_argument("Invalid CUDA water simulation parameters");
+        }
+        const std::size_t layers = p.dim == 2 ? 1 :
+                                   static_cast<std::size_t>(p.flowWidthNumber);
+        const std::size_t particlesPerColumn =
+            layers * static_cast<std::size_t>(p.flowParticleNumber);
+        const double reserveColumnsValue = std::ceil(p.dt / interval) + 1.0;
+        if (!std::isfinite(reserveColumnsValue) ||
+            reserveColumnsValue > static_cast<double>(
+                std::numeric_limits<int>::max() /
+                std::max<std::size_t>(particlesPerColumn, 1))) {
+            throw std::invalid_argument("CUDA inlet timestep exceeds particle capacity limits");
+        }
+        const std::size_t injectionReserve =
+            static_cast<std::size_t>(reserveColumnsValue) * particlesPerColumn;
+        const std::size_t baseCapacity =
+            std::max(p.maxParticles, initialCount);
+        if (baseCapacity + injectionReserve >
+            static_cast<std::size_t>(std::numeric_limits<int>::max())) {
+            throw std::invalid_argument("CUDA water capacity exceeds supported particle count");
+        }
+        capacity = baseCapacity + injectionReserve;
+        const double cellSize = p.re();
+        cellsX = ceilCells(p.boxMax.x() - p.boxMin.x(), cellSize);
+        cellsY = ceilCells(p.boxMax.y() - p.boxMin.y(), cellSize);
+        cellsZ = p.dim == 2
+            ? 1
+            : ceilCells(p.boxMax.z() - p.boxMin.z(), cellSize);
+        const std::size_t numberOfCells =
+            static_cast<std::size_t>(cellsX) * cellsY * cellsZ;
+        if (numberOfCells > static_cast<std::size_t>(std::numeric_limits<int>::max()))
+            throw std::invalid_argument("CUDA SPH grid exceeds supported cell count");
+
+        checkCuda(cudaMalloc(&particles, capacity * sizeof(Particle)),
+                  "allocate CUDA water particles");
+        checkCuda(cudaMalloc(&compacted, capacity * sizeof(Particle)),
+                  "allocate CUDA compaction buffer");
+        checkCuda(cudaMalloc(&cellHeads, numberOfCells * sizeof(int)),
+                  "allocate CUDA SPH cell heads");
+        checkCuda(cudaMalloc(&nextParticle, capacity * sizeof(int)),
+                  "allocate CUDA SPH links");
+        checkCuda(cudaMalloc(&keepFlags, capacity * sizeof(unsigned char)),
+                  "allocate CUDA particle flags");
+        checkCuda(cudaMalloc(&maximumSpeedBits, sizeof(unsigned int)),
+                  "allocate CUDA speed reduction");
+        checkCuda(cudaMalloc(&selectedCount, sizeof(int)),
+                  "allocate CUDA selected-particle count");
+        checkCuda(cub::DeviceSelect::Flagged(
+                      nullptr, selectStorageBytes, particles, keepFlags,
+                      compacted, selectedCount, static_cast<int>(capacity)),
+                  "size CUDA compaction storage");
+        checkCuda(cudaMalloc(&selectStorage, selectStorageBytes),
+                  "allocate CUDA compaction storage");
+    }
+};
+
+CudaBackend::CudaBackend() : impl(std::make_unique<Impl>()) {}
+CudaBackend::~CudaBackend() = default;
+
+bool CudaBackend::available() const {
+    return impl && impl->hasDevice;
+}
+
+std::string CudaBackend::unavailableReason() const {
+    return available() ? std::string{} : impl->deviceError;
+}
+
+void CudaBackend::reset(const Params& params, const Scene& scene) {
+    if (!available()) {
+        throw std::runtime_error("CUDA backend unavailable: " + impl->deviceError);
+    }
+
+    impl->releaseState();
+    impl->params = params;
+    impl->scene = scene;
+
+    const int layers = params.dim == 2 ? 1 : params.flowWidthNumber;
+    const double xStart = params.flowPos.x() +
+                         params.flowColumnGap * params.spacing;
+    const double xEnd = params.flowPos.x() + params.flowPrefillLength;
+    std::vector<Particle> initial;
+    for (double x = xStart; x <= xEnd; x += params.spacing) {
+        const double surfaceY = scene.surfaceY(x) + 0.5 * params.spacing;
+        for (int layer = 0; layer < layers; ++layer)
+            for (int row = 0; row < params.flowParticleNumber; ++row) {
+                Particle particle{};
+                particle.x = static_cast<float>(x);
+                particle.y = static_cast<float>(surfaceY + row * params.spacing);
+                particle.z = static_cast<float>(params.flowPos.z() +
+                                               layer * params.spacing);
+                particle.vx = static_cast<float>(params.flowVelocity.x());
+                particle.vy = static_cast<float>(params.flowVelocity.y());
+                particle.vz = static_cast<float>(params.flowVelocity.z());
+                initial.push_back(particle);
+            }
+    }
+
+    impl->injectionInterval = params.flowColumnGap * params.spacing /
+                              norm(params.flowVelocity);
+    if (!std::isfinite(impl->injectionInterval) ||
+        impl->injectionInterval <= 0.0) {
+        throw std::invalid_argument("Invalid CUDA inlet flow configuration");
+    }
+
+    impl->allocateState(params, initial.size(), impl->injectionInterval);
+    impl->count = static_cast<int>(initial.size());
+    if (impl->count > 0)
+        checkCuda(cudaMemcpy(impl->particles, initial.data(),
+                             initial.size() * sizeof(Particle),
+                             cudaMemcpyHostToDevice),
+                  "initialize CUDA water particles");
+    impl->injectionClock = impl->injectionInterval;
+    impl->maximumSpeedValue = initial.empty()
+        ? 0.0f
+        : static_cast<float>(norm(params.flowVelocity));
+    impl->stagedPositions.clear();
+    impl->stagedVelocities.clear();
+}
+
+void CudaBackend::step(const Params& params, const Scene& scene) {
+    if (!available())
+        throw std::runtime_error("CUDA backend unavailable: " + impl->deviceError);
+    if (impl->particles == nullptr)
+        reset(params, scene);
+    impl->params = params;
+    impl->scene = scene;
+
+    double dt = params.dt;
+    if (impl->maximumSpeedValue > 0.0f) {
+        dt = std::min(dt, params.cflFactor * params.re() /
+                          impl->maximumSpeedValue);
+    }
+    DeviceParams deviceParams = makeDeviceParams(
+        params, impl->cellsX, impl->cellsY, impl->cellsZ, dt);
+
+    impl->injectionClock += dt;
+    int columns = 0;
+    while (impl->injectionClock >= impl->injectionInterval) {
+        ++columns;
+        impl->injectionClock -= impl->injectionInterval;
+    }
+    const int layers = params.dim == 2 ? 1 : params.flowWidthNumber;
+    const int injected = std::min(
+        columns * layers * params.flowParticleNumber,
+        std::max(0, static_cast<int>(impl->capacity) - impl->count));
+    if (injected > 0) {
+        const int threads = kBlockSize;
+        injectParticles<<<(injected + threads - 1) / threads, threads>>>(
+            impl->particles, impl->count, injected,
+            static_cast<int>(impl->capacity), deviceParams);
+        checkLaunch("inject CUDA inlet particles");
+        impl->count += injected;
+    }
+
+    if (impl->count > 0) {
+        const int threads = kBlockSize;
+        const int blocks = (impl->count + threads - 1) / threads;
+        holdInlet<<<blocks, threads>>>(impl->particles, impl->count, deviceParams);
+        checkLaunch("maintain CUDA inlet velocity");
+
+        const std::size_t numberOfCells =
+            static_cast<std::size_t>(impl->cellsX) *
+            impl->cellsY * impl->cellsZ;
+        clearCellHeads<<<(numberOfCells + threads - 1) / threads, threads>>>(
+            impl->cellHeads, static_cast<int>(numberOfCells));
+        checkLaunch("clear CUDA SPH hash");
+        buildSpatialHash<<<blocks, threads>>>(
+            impl->particles, impl->count, impl->cellHeads,
+            impl->nextParticle, deviceParams);
+        checkLaunch("build CUDA SPH hash");
+        computeDensityPressure<<<blocks, threads>>>(
+            impl->particles, impl->count, impl->cellHeads,
+            impl->nextParticle, deviceParams);
+        checkLaunch("compute CUDA SPH density and pressure");
+        computeAcceleration<<<blocks, threads>>>(
+            impl->particles, impl->count, impl->cellHeads,
+            impl->nextParticle, deviceParams);
+        checkLaunch("compute CUDA SPH acceleration");
+        integrateAndCollide<<<blocks, threads>>>(
+            impl->particles, impl->count, deviceParams);
+        checkLaunch("integrate CUDA water particles");
+
+        checkCuda(cudaMemset(impl->maximumSpeedBits, 0,
+                             sizeof(unsigned int)),
+                  "clear CUDA maximum speed");
+        maximumSpeed<<<blocks, threads>>>(
+            impl->particles, impl->count, impl->maximumSpeedBits);
+        checkLaunch("reduce CUDA maximum speed");
+        unsigned int speedBits = 0;
+        checkCuda(cudaMemcpy(&speedBits, impl->maximumSpeedBits,
+                             sizeof(speedBits), cudaMemcpyDeviceToHost),
+                  "read CUDA maximum speed");
+        impl->maximumSpeedValue = std::bit_cast<float>(speedBits);
+    }
+
+    if (impl->count > static_cast<int>(params.maxParticles)) {
+        std::vector<Particle> hostParticles(static_cast<std::size_t>(impl->count));
+        checkCuda(cudaMemcpy(hostParticles.data(), impl->particles,
+                             hostParticles.size() * sizeof(Particle),
+                             cudaMemcpyDeviceToHost),
+                  "read CUDA particles for capacity management");
+        std::vector<std::pair<float, int>> basin;
+        for (int i = 0; i < impl->count; ++i) {
+            if (hostParticles[static_cast<std::size_t>(i)].x > scene.cliffEdgeX())
+                basin.emplace_back(hostParticles[static_cast<std::size_t>(i)].y, i);
+        }
+        std::sort(basin.begin(), basin.end());
+        std::vector<unsigned char> flags(static_cast<std::size_t>(impl->count), 1);
+        const int excess = impl->count - static_cast<int>(params.maxParticles);
+        for (int i = 0; i < std::min(excess, static_cast<int>(basin.size())); ++i)
+            flags[static_cast<std::size_t>(basin[static_cast<std::size_t>(i)].second)] = 0;
+        checkCuda(cudaMemcpy(impl->keepFlags, flags.data(), flags.size(),
+                             cudaMemcpyHostToDevice),
+                  "upload CUDA compaction flags");
+        checkCuda(cub::DeviceSelect::Flagged(
+                      impl->selectStorage, impl->selectStorageBytes,
+                      impl->particles, impl->keepFlags, impl->compacted,
+                      impl->selectedCount, impl->count),
+                  "compact CUDA water particles");
+        checkCuda(cudaMemcpy(&impl->count, impl->selectedCount, sizeof(int),
+                             cudaMemcpyDeviceToHost),
+                  "read compacted CUDA particle count");
+        std::swap(impl->particles, impl->compacted);
+    }
+}
+
+SimulationView CudaBackend::view() const {
+    if (!available() || impl->particles == nullptr)
+        return {};
+    std::vector<Particle> hostParticles(static_cast<std::size_t>(impl->count));
+    if (impl->count > 0) {
+        checkCuda(cudaMemcpy(hostParticles.data(), impl->particles,
+                             hostParticles.size() * sizeof(Particle),
+                             cudaMemcpyDeviceToHost),
+                  "stage CUDA water view to host");
+    }
+    impl->stagedPositions.resize(static_cast<std::size_t>(impl->count) * 3);
+    impl->stagedVelocities.resize(static_cast<std::size_t>(impl->count) * 3);
+    for (int i = 0; i < impl->count; ++i) {
+        const Particle& p = hostParticles[static_cast<std::size_t>(i)];
+        const std::size_t offset = static_cast<std::size_t>(i) * 3;
+        impl->stagedPositions[offset] = p.x;
+        impl->stagedPositions[offset + 1] = p.y;
+        impl->stagedPositions[offset + 2] = p.z;
+        impl->stagedVelocities[offset] = p.vx;
+        impl->stagedVelocities[offset + 1] = p.vy;
+        impl->stagedVelocities[offset + 2] = p.vz;
+    }
+
+    SimulationView result;
+    result.waterPositions = {impl->stagedPositions.data(),
+                             impl->stagedPositions.size(), MemorySpace::Host};
+    result.waterVelocities = {impl->stagedVelocities.data(),
+                              impl->stagedVelocities.size(), MemorySpace::Host};
+    result.waterCount = static_cast<std::size_t>(impl->count);
+    result.cloudNx = 0;
+    result.cloudNy = 0;
+    result.cloudNz = 0;
+    result.cloudSpacing = 0.0;
+    return result;
+}

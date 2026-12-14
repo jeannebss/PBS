@@ -1,5 +1,6 @@
 # Build
 build/
+build-cuda-container/
 cmake-build-*/
 out/
 *.o

@@ -1,5 +1,6 @@
 #include "sim/backends/eigen/CpuBackend.h"
 
+#include <algorithm>
 #include <vector>
 
 bool CpuBackend::available() const {
@@ -29,6 +30,12 @@ void CpuBackend::reset(const Params& newParams, const Scene& newScene) {
 void CpuBackend::step(const Params& newParams, const Scene& newScene) {
     params = newParams;
     scene = newScene;
+    double maxSpeed = 0.0;
+    for (const Vec3& velocity : water.v)
+        maxSpeed = std::max(maxSpeed, velocity.norm());
+    if (maxSpeed > 0.0)
+        params.dt = std::min(params.dt,
+                             params.cflFactor * params.re() / maxSpeed);
     injector->step();
     injector->holdInlet();
     sph->step();

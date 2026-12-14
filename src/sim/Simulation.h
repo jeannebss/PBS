@@ -5,12 +5,14 @@
 #include "sim/Types.h"
 
 #include <memory>
+#include <string>
 
 class Simulation {
 public:
     Simulation();
 
     bool available() const;
+    std::string unavailableReason() const;
     void reset();
     void step();
     const SimulationView& view();

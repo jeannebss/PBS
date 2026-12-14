@@ -25,13 +25,14 @@ cmake -S . -B build-cuda -DCMAKE_BUILD_TYPE=Release \
 cmake --build build-cuda --target waterfall_cuda -j
 ```
 
-The CUDA target requires `nvcc`, targets Pascal `sm_60` and `sm_61`, and is
-currently a stub backend that reports unavailable until Sprint 4 implements it.
+The CUDA target requires `nvcc` and targets Pascal `sm_60` and `sm_61`. The CUDA
+backend currently implements water and inlet simulation; spray and cloud
+remain CPU-only.
 
 ### CUDA 12.9 container build
 
 The pinned build image is `nvidia/cuda:12.9.1-devel-ubuntu24.04`. It requires
-Docker and network access for CMake dependency fetching:
+Podman (default) or Docker and network access for CMake dependency fetching:
 
 Podman is the default container engine; Docker can be selected with
 `CONTAINER_ENGINE=docker ./build-container.sh`.
@@ -44,6 +45,16 @@ Build output is isolated in `build-cuda-container/`; the container is
 build-only. Copy or run the resulting `build-cuda-container/build/waterfall_cuda`
 binary on the Linux host. CUDA runtime and OpenGL interop require host NVIDIA
 drivers and a display; do not treat the container as the runtime environment.
+
+On a host with a supported NVIDIA GPU and driver, run the headless water
+comparison with:
+
+```bash
+./run-waterfall.sh ./build-cuda-container/build/waterfall_cuda_check
+```
+
+The script uses the CUDA 12 runtime copied into the isolated build output,
+which is useful when the host driver is installed without the matching toolkit.
 
 Dependencies fetched by CMake: Eigen/libigl, GLFW 3.4, GLAD and Dear ImGui
 1.91.9b.

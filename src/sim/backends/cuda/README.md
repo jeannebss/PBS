@@ -1,4 +1,8 @@
-# CUDA backend reserve
+# CUDA backend
 
-This directory reserves the CUDA backend implementation for Sprint 4 and later.
-It must not contain Eigen types or participate in the Eigen CPU build.
+`CudaBackend` owns water particles and SPH data on the CUDA device. It stages
+renderer views through host arrays. CUDA runtime types, allocations, and kernel
+launches stay in this directory.
+
+The backend currently advances water and inlet state. Spray and cloud are not
+implemented in the CUDA backend yet.

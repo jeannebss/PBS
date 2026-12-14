@@ -61,7 +61,9 @@ bool Scene::insideSolid(const Vec3& x, Vec3& closest, Vec3& normal) const {
         (sdf(Vec3{x.x(), x.y(), x.z() + kEpsilon}) -
          sdf(Vec3{x.x(), x.y(), x.z() - kEpsilon})) / (2.0 * kEpsilon),
     };
-    normal = gradient.norm() > 1e-12 ? gradient.normalized() : Vec3{0.0, 1.0, 0.0};
+    normal = gradient.norm() > 1e-12
+                 ? gradient.normalized()
+                 : Vec3{0.0, 1.0, 0.0};
     closest = x - normal * distance;
     return true;
 }

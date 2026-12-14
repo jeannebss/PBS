@@ -27,5 +27,8 @@ mkdir -p "$OUT"
       -DCMAKE_BUILD_TYPE=Release \
       -DWATERFALL_BUILD_CUDA=ON \
       -DWATERFALL_CUDA_ARCHITECTURES="60;61"
-    cmake --build /out/build --target waterfall_cuda -j
+    cmake --build /out/build --target \
+      waterfall_cuda waterfall_cuda_check waterfall_baseline -j
+    mkdir -p /out/runtime
+    cp -L /usr/local/cuda/lib64/libcudart.so.12 /out/runtime/
   '

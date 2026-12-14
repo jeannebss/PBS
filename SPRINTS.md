@@ -128,23 +128,23 @@ reports a backend-unavailable error at runtime until Sprint 4 replaces the stub.
 **Goal:** Port the inlet and SPH water stages to a device-resident CUDA backend
 and make them visible and checkable early.
 
-- [ ] Establish CUDA backend ownership, device allocations, error reporting
+- [x] Establish CUDA backend ownership, device allocations, error reporting
   and reset semantics inside `src/sim/backends/cuda/`.
-- [ ] Implement particle initialization, inlet injection and inlet velocity
+- [x] Implement particle initialization, inlet injection and inlet velocity
   handling.
-- [ ] Implement the GPU neighbor search used by SPH.
-- [ ] Implement SPH density, pressure, classification, acceleration and
+- [x] Implement the GPU neighbor search used by SPH.
+- [x] Implement SPH density, pressure, classification, acceleration and
   integration stages, including the maximum-speed reduction used for the
   adaptive timestep.
-- [ ] Implement scene/box collision handling and water-capacity management,
+- [x] Implement scene/box collision handling and water-capacity management,
   including compaction of removed particles without holes in the active arrays.
-- [ ] Return a **host-staged view** so CUDA water renders on screen in this
+- [x] Return a **host-staged view** so CUDA water renders on screen in this
   sprint. Direct interop comes later as an optimization.
-- [ ] Add a headless runner that checks particle counts, finite values and
+- [x] Add a headless runner that checks particle counts, finite values and
   speed limits.
-- [ ] Add a water-only CPU/CUDA comparison on a small deterministic scenario,
+- [x] Add a water-only CPU/CUDA comparison on a small deterministic scenario,
   with documented tolerances for floating-point differences.
-- [ ] Keep CUDA runtime types and kernel launches inside the CUDA backend
+- [x] Keep CUDA runtime types and kernel launches inside the CUDA backend
   folder.
 
 **Acceptance:** The CUDA backend advances water and inlet state through the

@@ -6,6 +6,10 @@ bool App::available() const {
     return simulation.available();
 }
 
+std::string App::unavailableReason() const {
+    return simulation.unavailableReason();
+}
+
 Params& App::params() {
     return simulation.params();
 }

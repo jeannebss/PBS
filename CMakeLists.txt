@@ -130,7 +130,7 @@ if(WATERFALL_BUILD_CUDA)
     endif()
 
     add_library(waterfall_cuda_backend STATIC
-        src/sim/backends/cuda/StubCudaBackend.cu)
+        src/sim/backends/cuda/CudaBackend.cu)
     set_target_properties(waterfall_cuda_backend PROPERTIES
         CUDA_SEPARABLE_COMPILATION ON)
     target_include_directories(waterfall_cuda_backend PUBLIC
@@ -147,4 +147,8 @@ if(WATERFALL_BUILD_CUDA)
         CUDA_SEPARABLE_COMPILATION ON)
     target_link_libraries(waterfall_cuda PRIVATE
         waterfall_cuda_backend glfw glad imgui CUDA::cudart)
+
+    add_executable(waterfall_cuda_check tools/cuda_water_check.cpp)
+    target_link_libraries(waterfall_cuda_check PRIVATE
+        waterfall_eigen waterfall_cuda_backend CUDA::cudart)
 endif()

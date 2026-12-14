@@ -2,12 +2,16 @@
 
 Simulation::Simulation()
     : P(), scene(), backend(createSimulationBackend()), currentView() {
-    if (backend)
+    if (backend && backend->available())
         reset();
 }
 
 bool Simulation::available() const {
     return backend ? backend->available() : false;
+}
+
+std::string Simulation::unavailableReason() const {
+    return backend ? backend->unavailableReason() : "No simulation backend is configured";
 }
 
 void Simulation::reset() {

@@ -9,6 +9,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <string>
 #include <vector>
 
 namespace {
@@ -113,7 +114,8 @@ int main() {
     const bool backendAvailable = app.available();
     if (!backendAvailable) {
         std::fprintf(stderr,
-                     "Simulation backend unavailable. Build and select an available backend variant.\n");
+                     "Simulation backend unavailable: %s\n",
+                     app.unavailableReason().c_str());
     }
     Params& params = app.params();
     bool running = backendAvailable;
@@ -172,7 +174,7 @@ int main() {
         if (ImGui::Button("Step"))
             stepRequested = true;
         ImGui::SameLine();
-        if (ImGui::Button("Reset"))
+        if (ImGui::Button("Reset") && backendAvailable)
             app.reset();
         ImGui::End();
 
