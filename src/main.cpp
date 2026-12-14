@@ -16,6 +16,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <limits>
 #include <string>
 #include <vector>
 
@@ -210,11 +211,16 @@ layout(location = 1) in vec3 normal;
 uniform mat4 viewProjection;
 uniform vec4 tint;
 uniform bool useLighting;
+uniform float pointScale;
+uniform float particleDiameter;
 out vec4 vertexTint;
 out float lighting;
 void main() {
     gl_Position = viewProjection * vec4(position, 1.0);
-    gl_PointSize = 5.0;
+    gl_PointSize = particleDiameter > 0.0
+        ? clamp(particleDiameter * pointScale / max(gl_Position.w, 0.001),
+                2.0, 20.0)
+        : 5.0;
     vertexTint = tint;
     lighting = useLighting ? 0.28 + 0.72 *
         max(dot(normalize(normal), normalize(vec3(-0.4, 0.8, 0.5))), 0.0) : 1.0;
@@ -222,10 +228,24 @@ void main() {
 )";
     const char* fragmentShader = R"(
 #version 330 core
+uniform bool useParticleShape;
 in vec4 vertexTint;
 in float lighting;
 out vec4 outColor;
 void main() {
+    if (useParticleShape) {
+        vec2 point = gl_PointCoord * 2.0 - 1.0;
+        float radiusSquared = dot(point, point);
+        if (radiusSquared > 1.0)
+            discard;
+        vec3 normal = vec3(point, sqrt(max(0.0, 1.0 - radiusSquared)));
+        vec3 lightDirection = normalize(vec3(-0.4, 0.8, 0.5));
+        float diffuse = 0.3 + 0.7 * max(dot(normal, lightDirection), 0.0);
+        float highlight = pow(max(dot(normal, normalize(vec3(-0.5, 0.6, 1.0))),
+                                  0.0), 24.0) * 0.25;
+        outColor = vec4(vertexTint.rgb * diffuse + highlight, vertexTint.a);
+        return;
+    }
     outColor = vec4(vertexTint.rgb * lighting, vertexTint.a);
 }
 )";
@@ -243,7 +263,8 @@ void main() {
 
 void drawArrays(GLuint vao, const CudaGLBuffer& buffer, GLsizei count,
                 GLuint program, GLint tintLocation,
-                float r, float g, float b) {
+                GLint particleShapeLocation, GLint particleDiameterLocation,
+                float r, float g, float b, float particleDiameter = 0.0f) {
     if (count == 0)
         return;
     glBindVertexArray(vao);
@@ -254,6 +275,8 @@ void drawArrays(GLuint vao, const CudaGLBuffer& buffer, GLsizei count,
     glVertexAttrib3f(1, 0.0f, 1.0f, 0.0f);
 #if !WATERFALL_HAS_CUDA
     glUniform1i(glGetUniformLocation(program, "useLighting"), GL_FALSE);
+    glUniform1i(particleShapeLocation, particleDiameter > 0.0f);
+    glUniform1f(particleDiameterLocation, particleDiameter);
 #endif
     glUniform4f(tintLocation, r, g, b, 1.0f);
     glDrawArrays(GL_POINTS, 0, count);
@@ -261,6 +284,33 @@ void drawArrays(GLuint vao, const CudaGLBuffer& buffer, GLsizei count,
 
 void glfwErrorCallback(int, const char* description) {
     std::fprintf(stderr, "GLFW error: %s\n", description);
+}
+
+bool validateParticlePositionView(const FloatArrayView& positions,
+                                  std::size_t count, const char* label,
+                                  std::string& error) {
+    if (count > std::numeric_limits<std::size_t>::max() / 3) {
+        error = std::string(label) + " particle count overflows position length";
+        return false;
+    }
+    if (count > static_cast<std::size_t>(
+                    std::numeric_limits<GLsizei>::max())) {
+        error = std::string(label) + " particle count exceeds OpenGL draw limit";
+        return false;
+    }
+    const std::size_t expectedLength = count * 3;
+    if (positions.length != expectedLength) {
+        error = std::string(label) + " position view has " +
+                std::to_string(positions.length) + " floats for " +
+                std::to_string(count) + " particles; expected " +
+                std::to_string(expectedLength);
+        return false;
+    }
+    if (expectedLength != 0 && !positions.data) {
+        error = std::string(label) + " position view has a null data pointer";
+        return false;
+    }
+    return true;
 }
 
 } // namespace
@@ -327,10 +377,15 @@ int main() {
     GLuint program = createProgram();
     glUseProgram(program);
     GLint tintLocation = glGetUniformLocation(program, "tint");
+    GLint particleShapeLocation =
+        glGetUniformLocation(program, "useParticleShape");
+    GLint particleDiameterLocation =
+        glGetUniformLocation(program, "particleDiameter");
 #if !WATERFALL_HAS_CUDA
     GLint viewProjectionLocation =
         glGetUniformLocation(program, "viewProjection");
     GLint lightingLocation = glGetUniformLocation(program, "useLighting");
+    GLint pointScaleLocation = glGetUniformLocation(program, "pointScale");
 #endif
     GLuint vao, terrainBuffer;
     glGenVertexArrays(1, &vao);
@@ -533,6 +588,13 @@ int main() {
             };
         const auto uploadFrame =
             [&](const SimulationView& simulationView, std::string& error) {
+                if (!validateParticlePositionView(
+                        simulationView.waterPositions,
+                        simulationView.waterCount, "Water", error) ||
+                    !validateParticlePositionView(
+                        simulationView.sprayPositions,
+                        simulationView.sprayCount, "Spray", error))
+                    return false;
                 if (!waterBuffer.upload(simulationView.waterPositions, error) ||
                     !sprayBuffer.upload(simulationView.sprayPositions, error))
                     return false;
@@ -573,6 +635,10 @@ int main() {
             viewMatrix(camera));
         glUniformMatrix4fv(viewProjectionLocation, 1, GL_FALSE,
                            viewProjection.data());
+        glUniform1f(
+            pointScaleLocation,
+            static_cast<float>(framebufferHeight) /
+                (2.0f * std::tan(45.0f * 0.5f * 3.14159265f / 180.0f)));
 #endif
 
         glBindVertexArray(vao);
@@ -590,6 +656,8 @@ int main() {
         glEnableVertexAttribArray(1);
         glBindBuffer(GL_ARRAY_BUFFER, terrainNormalBuffer);
         glVertexAttribPointer(1, 3, GL_FLOAT, GL_FALSE, 0, nullptr);
+        glUniform1i(particleShapeLocation, GL_FALSE);
+        glUniform1f(particleDiameterLocation, 0.0f);
         glUniform1i(lightingLocation, GL_TRUE);
         glUniform4f(tintLocation, 0.42f, 0.38f, 0.32f, 1.0f);
         glDrawElements(GL_TRIANGLES,
@@ -600,6 +668,8 @@ int main() {
         glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, 0, nullptr);
         glDisableVertexAttribArray(1);
         glVertexAttrib3f(1, 0.0f, 1.0f, 0.0f);
+        glUniform1i(particleShapeLocation, GL_FALSE);
+        glUniform1f(particleDiameterLocation, 0.0f);
         glUniform1i(lightingLocation, GL_FALSE);
         glLineWidth(axisLineWidth);
         glUniform4f(tintLocation, 0.95f, 0.25f, 0.20f, 1.0f);
@@ -612,13 +682,16 @@ int main() {
 
         drawArrays(vao, cloudBuffer,
                    static_cast<GLsizei>(cloudPositions.size() / 3),
-                   program, tintLocation, 0.55f, 0.75f, 1.0f);
+                   program, tintLocation, particleShapeLocation,
+                   particleDiameterLocation, 0.55f, 0.75f, 1.0f);
         drawArrays(vao, sprayBuffer,
                    static_cast<GLsizei>(view->sprayCount),
-                   program, tintLocation, 0.75f, 0.92f, 1.0f);
+                   program, tintLocation, particleShapeLocation,
+                   particleDiameterLocation, 0.45f, 0.88f, 1.0f, 0.014f);
         drawArrays(vao, waterBuffer,
                    static_cast<GLsizei>(view->waterCount),
-                   program, tintLocation, 0.08f, 0.45f, 0.95f);
+                   program, tintLocation, particleShapeLocation,
+                   particleDiameterLocation, 0.06f, 0.38f, 1.0f, 0.038f);
 
         ImGui::Render();
         ImGui_ImplOpenGL3_RenderDrawData(ImGui::GetDrawData());

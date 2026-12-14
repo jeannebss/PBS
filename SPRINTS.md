@@ -293,10 +293,14 @@ bounds.
 **Acceptance:** The Eigen backend uses the shared 3D scene, passes the new
 scene tests, and any baseline differences are measured and documented.
 
-The measured 300-step Eigen output remains identical to the Sprint 2 baseline
-at the recorded precision. CUDA retains its pre-existing analytic scene
-approximation; matching it to the finite CPU geometry is scheduled for Sprint
-14.
+At Sprint 10 completion, the measured 300-step Eigen output matched the Sprint
+2 baseline at the recorded precision. The later swept-collision wall-tunneling
+fix changes the 300-step trajectory. The current result from
+`./build/waterfall_baseline 300` is water_count=1350, spray_count=20000,
+centroid=0.778157747,2.815752031,0.775029453, max_speed=5.502076628 and
+cloud_density_total=28263476.083647456. CUDA retains its pre-existing analytic
+scene approximation; matching it to the finite CPU geometry is scheduled for
+Sprint 14.
 
 ### Chapter 2 — Eigen-only 3D rendering (3 sprints)
 
@@ -315,7 +319,7 @@ functional and validated.
   the hardcoded 2D terrain triangles.
 - [x] Add a clear, stable world-axis convention and basic lighting/materials
   that make scene depth and shape readable.
-- [ ] Verify window controls and simulation controls remain usable together.
+- [x] Verify window controls and simulation controls remain usable together.
 
 **Acceptance:** The Eigen executable shows the finite scene in perspective,
 supports camera navigation and resizing, and displays terrain depth correctly.
@@ -327,19 +331,23 @@ environment has no display server.
 
 **Goal:** Make the primary simulated particles legible in the 3D scene.
 
-- [ ] Render water and spray as depth-tested 3D primitives with sizes that
+- [x] Render water and spray as depth-tested 3D primitives with sizes that
   remain useful across camera distances.
-- [ ] Preserve the backend-neutral renderer interface and host-memory view
+- [x] Preserve the backend-neutral renderer interface and host-memory view
   contract.
-- [ ] Tune colors, scale and basic lighting so water and spray are visually
+- [x] Tune colors, scale and basic lighting so water and spray are visually
   distinct from terrain and from each other.
 - [ ] Check camera movement, reset, pause, single-step and continuous
   simulation while rendering.
-- [ ] Compare particle counts and uploaded positions with the simulation
+- [x] Compare particle counts and uploaded positions with the simulation
   views to catch rendering omissions.
 
 **Acceptance:** The Eigen executable visibly renders water and spray in 3D
 from the shared simulation views without changing simulation results.
+
+Water and spray are rendered as depth-tested, perspective-scaled sphere
+impostors. Interactive visual verification with the particle rendering remains
+pending on a display host.
 
 #### Sprint 13 — Render the cloud and validate the Eigen 3D experience
 

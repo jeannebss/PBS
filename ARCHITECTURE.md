@@ -475,8 +475,14 @@ standard vectors with Eigen intermediates.
 The current implementation keeps the frame loop, camera and draw calls in
 `src/main.cpp`; the `render/` entries above describe the intended component
 layout. The current frame loop uses `Scene::renderMesh()` for the 3D terrain
-and rock geometry, and draws water, spray and occupied cloud cells as
-depth-tested points pending the subsequent Eigen rendering sprints.
+and rock geometry. Water and spray use depth-tested, circular point sprites
+with sphere-style diffuse shading. Their world-space diameters are projected
+to pixels using the current camera depth and framebuffer height, with a
+2-to-20-pixel clamp; water is blue and spray is cyan. Cloud cells remain
+unshaded points until Sprint 13. Before upload or draw, water and spray view
+lengths are checked against three floats per reported particle, and draw counts
+are bounded by OpenGL's `GLsizei` limit. The CPU rendering path consumes only
+the backend-neutral host `SimulationView`.
 
 ### Graphics/compute boundary
 
