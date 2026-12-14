@@ -51,7 +51,7 @@ target_link_libraries(imgui PUBLIC glfw glad)
 # to a serial build rather than failing to configure.
 find_package(OpenMP)
 
-option(WATERFALL_BUILD_CUDA "Build the separate CUDA executable and stub backend" OFF)
+option(WATERFALL_BUILD_CUDA "Build the separate CUDA executable and backend" OFF)
 set(WATERFALL_CUDA_ARCHITECTURES "60;61" CACHE STRING
     "CUDA architectures as compute capability values (default: GTX 1070)")
 

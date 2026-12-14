@@ -156,17 +156,18 @@ scenario. No CUDA or Eigen details are visible to the application.
 
 **Goal:** Add spray and its coupling into the cloud grid.
 
-- [ ] Implement spray creation from isolated water particles.
-- [ ] Implement spray integration, collision handling and expiry, with
+- [x] Implement spray creation from isolated water particles.
+- [x] Implement spray integration, collision handling and expiry, with
   compaction.
-- [ ] Implement splatting of spray into cloud density and velocity.
-- [ ] Handle invalid configurations and CUDA failures explicitly.
-- [ ] Extend the headless runner and the CPU/CUDA comparison to cover spray
+- [x] Implement splatting of spray into cloud density and velocity.
+- [x] Handle invalid configurations and CUDA failures explicitly.
+- [x] Extend the headless runner and the CPU/CUDA comparison to cover spray
   counts and splatted density totals.
 
 **Acceptance:** The CUDA executable runs water and spray through the shared
-interface, and spray behavior stays within documented tolerance of the CPU
-backend.
+interface, and spray behavior stays within documented tolerances of the CPU
+backend. The current CUDA cloud view contains spray-source density; cloud
+advection and pressure projection remain in Sprint 6.
 
 ### Sprint 6 — Implement CUDA cloud simulation
 

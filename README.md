@@ -26,8 +26,9 @@ cmake --build build-cuda --target waterfall_cuda -j
 ```
 
 The CUDA target requires `nvcc` and targets Pascal `sm_60` and `sm_61`. The CUDA
-backend currently implements water and inlet simulation; spray and cloud
-remain CPU-only.
+backend implements water, inlet and spray simulation, including spray-source
+density and velocity accumulation. Cloud advection and pressure projection
+remain for a later sprint.
 
 ### CUDA 12.9 container build
 
@@ -46,8 +47,8 @@ build-only. Copy or run the resulting `build-cuda-container/build/waterfall_cuda
 binary on the Linux host. CUDA runtime and OpenGL interop require host NVIDIA
 drivers and a display; do not treat the container as the runtime environment.
 
-On a host with a supported NVIDIA GPU and driver, run the headless water
-comparison with:
+On a host with a supported NVIDIA GPU and driver, run the headless water and
+spray comparisons with:
 
 ```bash
 ./run-waterfall.sh ./build-cuda-container/build/waterfall_cuda_check

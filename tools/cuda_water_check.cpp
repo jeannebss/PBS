@@ -24,10 +24,28 @@ void validateView(const SimulationView& view) {
             "water position view length does not match particle count");
     require(view.waterVelocities.length == view.waterCount * 3,
             "water velocity view length does not match particle count");
+    require(view.sprayPositions.memorySpace == MemorySpace::Host,
+            "CUDA spray view is not host-staged");
+    require(view.sprayPositions.length == view.sprayCount * 3,
+            "spray position view length does not match particle count");
+    require(view.cloudDensity.memorySpace == MemorySpace::Host,
+            "CUDA cloud density view is not host-staged");
+    require(view.cloudDensity.length ==
+                static_cast<std::size_t>(view.cloudNx) * view.cloudNy *
+                    view.cloudNz,
+            "cloud density view length does not match grid dimensions");
 
     for (std::size_t i = 0; i < view.waterPositions.length; ++i)
         require(std::isfinite(view.waterPositions.data[i]),
                 "non-finite water position");
+
+    for (std::size_t i = 0; i < view.sprayPositions.length; ++i)
+        require(std::isfinite(view.sprayPositions.data[i]),
+                "non-finite spray position");
+
+    for (std::size_t i = 0; i < view.cloudDensity.length; ++i)
+        require(std::isfinite(view.cloudDensity.data[i]),
+                "non-finite cloud density");
 
     for (std::size_t i = 0; i < view.waterVelocities.length; i += 3) {
         const double vx = view.waterVelocities.data[i];
@@ -119,6 +137,203 @@ int main() {
         const std::size_t capacityCount = compare(capacity, 1, "capacity-compaction");
         require(capacityCount == capacity.maxParticles,
                 "water capacity compaction did not reach configured capacity");
+
+        auto compareSpray = [&](const Params& params, const char* name) {
+            CpuBackend cpu;
+            CudaBackend cuda;
+            cpu.reset(params, scene);
+            cuda.reset(params, scene);
+            cpu.step(params, scene);
+            cuda.step(params, scene);
+            const SimulationView cpuView = cpu.view();
+            const SimulationView cudaView = cuda.view();
+            validateView(cudaView);
+            require(cudaView.sprayCount > 0,
+                    "isolated water produced no CUDA spray particles");
+            require(cpuView.sprayCount == cudaView.sprayCount,
+                    "CPU and CUDA spray particle counts differ");
+            require(cpuView.sprayPositions.length ==
+                        cudaView.sprayPositions.length,
+                    "CPU and CUDA spray view lengths differ");
+            require(cpuView.cloudDensity.length == cudaView.cloudDensity.length,
+                    "CPU and CUDA cloud grid dimensions differ");
+
+            double maximumSprayPositionError = 0.0;
+            for (std::size_t i = 0; i < cpuView.sprayPositions.length; ++i) {
+                maximumSprayPositionError = std::max(
+                    maximumSprayPositionError,
+                    std::abs(static_cast<double>(
+                                 cpuView.sprayPositions.data[i]) -
+                             cudaView.sprayPositions.data[i]));
+            }
+            require(maximumSprayPositionError <= positionTolerance,
+                    "CPU/CUDA spray position comparison exceeded tolerance");
+
+            double cpuDensityTotal = 0.0;
+            double cudaDensityTotal = 0.0;
+            double cpuMaximumCellDensity = 0.0;
+            double maximumCellDensityError = 0.0;
+            for (std::size_t i = 0; i < cpuView.cloudDensity.length; ++i) {
+                const double cpuDensity = cpuView.cloudDensity.data[i];
+                const double cudaDensity = cudaView.cloudDensity.data[i];
+                cpuDensityTotal += cpuDensity;
+                cudaDensityTotal += cudaDensity;
+                cpuMaximumCellDensity =
+                    std::max(cpuMaximumCellDensity, std::abs(cpuDensity));
+                maximumCellDensityError = std::max(
+                    maximumCellDensityError,
+                    std::abs(cpuDensity - cudaDensity));
+            }
+            const double densityError =
+                std::abs(cpuDensityTotal - cudaDensityTotal);
+            const double densityTolerance =
+                std::max(1.0, std::abs(cpuDensityTotal)) * 0.05;
+            const double cellDensityTolerance =
+                std::max(1.0, cpuMaximumCellDensity) * 0.05;
+            require(densityError <= densityTolerance,
+                    "CPU/CUDA splatted cloud density total exceeded 5% tolerance");
+            require(maximumCellDensityError <= cellDensityTolerance,
+                    "CPU/CUDA per-cell cloud density exceeded 5% tolerance");
+            std::cout << "scenario=" << name << '\n'
+                      << "spray_count=" << cudaView.sprayCount << '\n'
+                      << "max_spray_position_error="
+                      << maximumSprayPositionError << '\n'
+                      << "cpu_density_total=" << cpuDensityTotal << '\n'
+                      << "cuda_density_total=" << cudaDensityTotal << '\n'
+                      << "density_error=" << densityError << '\n'
+                      << "density_tolerance=" << densityTolerance << '\n'
+                      << "max_cell_density_error="
+                      << maximumCellDensityError << '\n'
+                      << "cell_density_tolerance="
+                      << cellDensityTolerance << '\n';
+            return cudaView.sprayCount;
+        };
+
+        Params spray = small;
+        spray.flowPrefillLength = 1.5;
+        spray.maxParticles = 128;
+        spray.alphaIso = 10.0;
+        spray.maxSpray = 2048;
+        spray.gridH = 0.1;
+        spray.nx = 40;
+        spray.ny = 40;
+        spray.nz = 16;
+        compareSpray(spray, "spray-splat");
+
+        CpuBackend cpuSprayCoupling;
+        CudaBackend cudaSprayCoupling;
+        cpuSprayCoupling.reset(spray, scene);
+        cudaSprayCoupling.reset(spray, scene);
+        constexpr int sprayCouplingSteps = 5;
+        for (int step = 0; step < sprayCouplingSteps; ++step) {
+            cpuSprayCoupling.step(spray, scene);
+            cudaSprayCoupling.step(spray, scene);
+        }
+        const SimulationView cpuCouplingView = cpuSprayCoupling.view();
+        const SimulationView cudaCouplingView = cudaSprayCoupling.view();
+        validateView(cudaCouplingView);
+        require(cpuCouplingView.sprayCount == cudaCouplingView.sprayCount,
+                "CPU and CUDA spray counts differ during source feedback");
+        double sourceFeedbackPositionError = 0.0;
+        for (std::size_t i = 0; i < cpuCouplingView.sprayPositions.length; ++i) {
+            sourceFeedbackPositionError = std::max(
+                sourceFeedbackPositionError,
+                std::abs(static_cast<double>(
+                             cpuCouplingView.sprayPositions.data[i]) -
+                         cudaCouplingView.sprayPositions.data[i]));
+        }
+        require(sourceFeedbackPositionError <= positionTolerance,
+                "CPU/CUDA multi-step spray source feedback exceeded tolerance");
+        std::cout << "scenario=spray-source-feedback\n"
+                  << "steps=" << sprayCouplingSteps << '\n'
+                  << "spray_count=" << cudaCouplingView.sprayCount << '\n'
+                  << "max_spray_position_error="
+                  << sourceFeedbackPositionError << '\n';
+
+        Params cappedSpray = spray;
+        cappedSpray.maxSpray = 3;
+        const std::size_t cappedCount = compareSpray(cappedSpray, "spray-cap");
+        require(cappedCount == cappedSpray.maxSpray,
+                "CUDA spray capacity was not enforced");
+
+        Params collidingSpray = spray;
+        collidingSpray.gravity = Vec3{0.0, -100000.0, 0.0};
+        CpuBackend cpuCollision;
+        CudaBackend cudaCollision;
+        cpuCollision.reset(collidingSpray, scene);
+        cudaCollision.reset(collidingSpray, scene);
+        cpuCollision.step(collidingSpray, scene);
+        cudaCollision.step(collidingSpray, scene);
+        const SimulationView cpuCollisionView = cpuCollision.view();
+        const SimulationView cudaCollisionView = cudaCollision.view();
+        validateView(cudaCollisionView);
+        require(cpuCollisionView.sprayCount == cudaCollisionView.sprayCount,
+                "CPU and CUDA spray counts differ after scene collision");
+        require(cudaCollisionView.sprayCount > 0,
+                "spray collision scenario produced no particles");
+        std::size_t floorCollisionCount = 0;
+        for (std::size_t i = 0; i < cudaCollisionView.sprayCount; ++i) {
+            const std::size_t yOffset = i * 3 + 1;
+            if (cudaCollisionView.sprayPositions.data[i * 3] >
+                scene.cliffEdgeX()) {
+                require(cudaCollisionView.sprayPositions.data[yOffset] >= 0.199,
+                        "CUDA spray particle penetrated the basin floor");
+                if (cudaCollisionView.sprayPositions.data[yOffset] <= 0.201)
+                    ++floorCollisionCount;
+            }
+        }
+        require(floorCollisionCount > 0,
+                "CUDA spray collision scenario did not reach the basin floor");
+
+        Params expiringSpray = spray;
+        expiringSpray.sprayLifetime = 0.01;
+        CpuBackend cpuExpiry;
+        CudaBackend cudaExpiry;
+        cpuExpiry.reset(expiringSpray, scene);
+        cudaExpiry.reset(expiringSpray, scene);
+        cpuExpiry.step(expiringSpray, scene);
+        cudaExpiry.step(expiringSpray, scene);
+        const std::size_t initialSprayCount = cudaExpiry.view().sprayCount;
+        expiringSpray.sprayLifetime = 0.0015;
+        cpuExpiry.step(expiringSpray, scene);
+        cudaExpiry.step(expiringSpray, scene);
+        const SimulationView cpuExpiryView = cpuExpiry.view();
+        const SimulationView cudaExpiryView = cudaExpiry.view();
+        validateView(cudaExpiryView);
+        require(initialSprayCount > 0,
+                "spray expiry scenario did not create an initial cohort");
+        require(cpuExpiryView.sprayCount == cudaExpiryView.sprayCount &&
+                    cudaExpiryView.sprayCount == initialSprayCount,
+                "expired spray compaction did not preserve the current cohort");
+        require(cpuExpiryView.sprayPositions.length ==
+                    cudaExpiryView.sprayPositions.length,
+                "CPU and CUDA spray lengths differ after expiry compaction");
+        double expiredCohortPositionError = 0.0;
+        for (std::size_t i = 0; i < cpuExpiryView.sprayPositions.length; ++i) {
+            expiredCohortPositionError = std::max(
+                expiredCohortPositionError,
+                std::abs(static_cast<double>(
+                             cpuExpiryView.sprayPositions.data[i]) -
+                         cudaExpiryView.sprayPositions.data[i]));
+        }
+        require(expiredCohortPositionError <= positionTolerance,
+                "CPU/CUDA spray source-velocity coupling exceeded tolerance");
+        std::cout << "scenario=spray-expiry\n"
+                  << "spray_count=" << cudaExpiryView.sprayCount << '\n'
+                  << "max_spray_position_error="
+                  << expiredCohortPositionError << '\n';
+
+        Params invalidSpray = spray;
+        invalidSpray.sprayLifetime = -1.0;
+        CudaBackend invalidBackend;
+        bool rejectedInvalidLifetime = false;
+        try {
+            invalidBackend.reset(invalidSpray, scene);
+        } catch (const std::invalid_argument&) {
+            rejectedInvalidLifetime = true;
+        }
+        require(rejectedInvalidLifetime,
+                "CUDA backend accepted a negative spray lifetime");
         return EXIT_SUCCESS;
     } catch (const std::exception& error) {
         std::cerr << "CUDA water check failed: " << error.what() << '\n';

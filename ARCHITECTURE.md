@@ -402,12 +402,16 @@ The CPU backend follows the complete coupling order:
 7. Deposit spray into the cloud, advance cloud density and air velocity, and
    enforce and project boundaries.
 
-The CUDA backend currently performs the inlet and water steps only. Water
+The CUDA backend performs the inlet, water and spray stages. Water and spray
 particles, SPH cell heads and neighbor links remain in device allocations.
-Particle positions and velocities are copied into host-staged view arrays.
-Spray and cloud fields are empty until their later CUDA implementation sprints.
-The timestep is capped using the maximum-speed reduction. The CPU backend uses
-standard vectors with Eigen intermediates.
+Spray is generated from isolated water, integrated with drag and buoyancy,
+collided against the scene, expired and compacted. Spray counts and velocity
+sums are accumulated into device cloud cells; the current cloud density view
+shows the new source density before advection and pressure projection. Cloud
+advection and pressure projection remain for Sprint 6. Particle positions and
+cloud density are copied into host-staged view arrays. The timestep is capped
+using the maximum-speed reduction. The CPU backend uses standard vectors with
+Eigen intermediates.
 
 ---
 
@@ -477,14 +481,24 @@ solve. This is a separate implementation, not an emulation of the CUDA kernels.
 
 - `CudaBackend.h` is a CUDA-free PIMPL class implementing the interface.
 - `CudaBackend.cu` owns CUDA memory, dispatches inlet/SPH/collision stages,
-  reduces maximum speed and stages renderer views.
+  reduces maximum speed, advances and compacts spray, accumulates spray cloud
+  sources, and stages renderer views.
 - `CudaBackendFactory.cpp` supplies the factory linked into `waterfall_cuda`.
 - `tools/cuda_water_check.cpp` is built as `waterfall_cuda_check` and checks
-  finite values, particle counts, speed limits and CPU/CUDA water agreement.
+  finite values, particle counts, speed limits and CPU/CUDA water and spray
+  agreement.
 
 The deterministic water comparison uses maximum absolute position tolerance
 `5e-3` and maximum absolute velocity tolerance `5e-2`. The check runner requires
 a host CUDA device; it is compiled in the build container and run on the host.
+The spray checks require equal CPU/CUDA particle counts, compare maximum
+absolute spray position error against `5e-3`, and compare one-step cloud
+source density totals and per-cell values against 5% tolerances. A five-step
+check also compares spray positions while reusing the source-velocity field.
+They cover the spray cap, expiration compaction, scene collision and rejection
+of a negative lifetime. These checks validate spray and cloud-source coupling,
+not the full cloud simulation; advection, buoyancy, and pressure projection
+are Sprint 6 work.
 
 | Kernel file (`kernels/`) | Responsibility |
 | --- | --- |
@@ -496,8 +510,10 @@ a host CUDA device; it is compiled in the build container and run on the host.
 | `SceneSDF.cuh` | Device-side signed-distance and collision code |
 | `CudaCommon.cuh` | Grid state, interpolation, indexing and utilities for grid kernels |
 
-Water arrays stay on the device while simulating; the current renderer view is
-copied synchronously to host arrays. Spray and cloud remain CPU-only.
+Water, spray and cloud-source arrays stay on the device while simulating; the
+current renderer view is copied synchronously to host arrays. The CUDA cloud
+source stores per-cell spray count, mean spray velocity and source density.
+It does not yet advect the cloud or project the air velocity.
 
 ### Build support and assets
 
