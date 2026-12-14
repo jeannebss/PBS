@@ -74,17 +74,39 @@ void checkCollisionQueries(const Scene& scene) {
             "scene surface heights do not match the terrain profile");
     require(scene.insideSolid({3.5, 0.1, 0.8}, closest, normal),
             "basin floor collision query missed the solid");
+    require(std::abs(closest.y() - 0.2) < 1e-3 && normal.y() > 0.99,
+            "basin floor collision projection is incorrect");
     require(!scene.insideSolid({3.5, 0.3, 0.8}, closest, normal),
             "basin air was classified as solid");
     require(scene.insideSolid({0.5, 2.9, 0.8}, closest, normal),
             "cliff collision query missed the solid");
-    require(scene.insideSolid({2.2, 0.55, 0.8}, closest, normal),
+    require(scene.insideSolid({2.2, 0.65, 0.8}, closest, normal),
             "rock collision query missed the obstacle");
+    require(std::abs(closest.y() - 0.9) < 1e-3 && normal.y() > 0.99,
+            "rock collision projection is incorrect");
     require(!scene.insideSolid({2.2, 1.0, 0.8}, closest, normal),
             "air above the rock was classified as solid");
     require(scene.segmentIntersectsSolid({3.5, 0.5, 0.8},
                                          {3.5, 0.1, 0.8}, closest, normal),
             "segment collision query missed the basin floor");
+    require(std::abs(closest.y() - 0.2) < 1e-3,
+            "segment collision did not project to the basin floor");
+
+    require(scene.insideSolid({3.5, 0.1, 0.01}, closest, normal),
+            "finite terrain depth lost its interior collision");
+    require(std::abs(closest.z()) < 1e-3 && normal.z() < -0.99,
+            "finite terrain depth collision projection is incorrect");
+    require(!scene.insideSolid({3.5, 0.1, -0.01}, closest, normal) &&
+                !scene.insideSolid({3.5, 0.1, 1.61}, closest, normal),
+            "terrain collision extended beyond finite scene depth");
+    require(!scene.insideSolid({4.01, 0.1, 0.8}, closest, normal) &&
+                !scene.insideSolid({3.5, -0.01, 0.8}, closest, normal),
+            "terrain collision extended beyond finite scene bounds");
+    require(scene.segmentIntersectsSolid({3.5, 0.1, -0.1},
+                                         {3.5, 0.1, 0.1}, closest, normal),
+            "segment collision missed the finite depth boundary");
+    require(std::abs(closest.z()) < 1e-3 && normal.z() < -0.99,
+            "finite depth segment projection is incorrect");
 }
 
 }  // namespace

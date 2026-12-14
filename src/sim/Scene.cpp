@@ -4,15 +4,12 @@
 #include <array>
 #include <cmath>
 #include <cstdint>
+#include <limits>
 
 namespace {
 constexpr double kCliffEdgeX = 1.0;
 constexpr double kCliffTopY = 3.0;
-constexpr double kCliffCenterX = 0.5;
-constexpr double kCliffHalfWidth = 0.5;
 constexpr double kBasinFloorY = 0.2;
-constexpr double kCliffCenterY = (kCliffTopY + kBasinFloorY) * 0.5;
-constexpr double kCliffHalfHeight = (kCliffTopY - kBasinFloorY) * 0.5;
 constexpr double kRockCenterX = 2.2;
 constexpr double kRockCenterY = 0.55;
 constexpr double kRockRadiusX = 0.45;
@@ -26,6 +23,14 @@ constexpr double kSceneMaxY = kCliffTopY;
 constexpr double kSceneMinZ = 0.0;
 constexpr double kSceneMaxZ = 1.6;
 constexpr int kRockSegments = 32;
+constexpr std::array<std::array<double, 2>, 6> kTerrainProfile = {{
+    {kSceneMinX, kSceneMinY},
+    {kSceneMaxX, kSceneMinY},
+    {kSceneMaxX, kBasinFloorY},
+    {kCliffEdgeX, kBasinFloorY},
+    {kCliffEdgeX, kCliffTopY},
+    {kSceneMinX, kCliffTopY},
+}};
 
 void appendTriangle(SceneMesh& mesh, const Vec3& a, const Vec3& b,
                     const Vec3& c, const Vec3& normal) {
@@ -86,23 +91,51 @@ void appendRock(SceneMesh& mesh) {
     }
 }
 
-double basinFloorSdf(const Vec3& p) {
-    return p.y() - kBasinFloorY;
+double terrainProfileSdf(const Vec3& p) {
+    const double px = p.x();
+    const double py = p.y();
+    double distanceSquared = std::numeric_limits<double>::infinity();
+    bool inside = false;
+
+    for (std::size_t i = 0, j = kTerrainProfile.size() - 1;
+         i < kTerrainProfile.size(); j = i++) {
+        const double ax = kTerrainProfile[j][0];
+        const double ay = kTerrainProfile[j][1];
+        const double bx = kTerrainProfile[i][0];
+        const double by = kTerrainProfile[i][1];
+        const double edgeX = bx - ax;
+        const double edgeY = by - ay;
+        const double lengthSquared = edgeX * edgeX + edgeY * edgeY;
+        const double t = std::clamp(
+            ((px - ax) * edgeX + (py - ay) * edgeY) / lengthSquared,
+            0.0, 1.0);
+        const double deltaX = px - (ax + edgeX * t);
+        const double deltaY = py - (ay + edgeY * t);
+        distanceSquared = std::min(
+            distanceSquared, deltaX * deltaX + deltaY * deltaY);
+
+        if ((ay > py) != (by > py) &&
+            px < (bx - ax) * (py - ay) / (by - ay) + ax) {
+            inside = !inside;
+        }
+    }
+
+    const double distance = std::sqrt(distanceSquared);
+    return inside ? -distance : distance;
 }
 
-double cliffSdf(const Vec3& p) {
-    const double px = p.x() - kCliffCenterX;
-    const double py = p.y() - kCliffCenterY;
-    const double qx = std::abs(px) - kCliffHalfWidth;
-    const double qy = std::abs(py) - kCliffHalfHeight;
-    const double outsideX = std::max(qx, 0.0);
-    const double outsideY = std::max(qy, 0.0);
-    const double outside = std::sqrt(outsideX * outsideX + outsideY * outsideY);
-    const double inside = std::min(std::max(qx, qy), 0.0);
+double extrudedSdf(double profileDistance, double z) {
+    const double depthDistance =
+        std::max(kSceneMinZ - z, z - kSceneMaxZ);
+    const double outsideProfile = std::max(profileDistance, 0.0);
+    const double outsideDepth = std::max(depthDistance, 0.0);
+    const double outside = std::hypot(outsideProfile, outsideDepth);
+    const double inside =
+        std::min(std::max(profileDistance, depthDistance), 0.0);
     return outside + inside;
 }
 
-double rockSdf(const Vec3& p) {
+double rockProfileSdf(const Vec3& p) {
     const double dx = (p.x() - kRockCenterX) / kRockRadiusX;
     const double dy = (p.y() - kRockCenterY) / kRockRadiusY;
     return (std::sqrt(dx * dx + dy * dy) - 1.0) *
@@ -110,7 +143,8 @@ double rockSdf(const Vec3& p) {
 }
 
 double sdf(const Vec3& p) {
-    return std::min({basinFloorSdf(p), cliffSdf(p), rockSdf(p)});
+    return std::min(extrudedSdf(terrainProfileSdf(p), p.z()),
+                    extrudedSdf(rockProfileSdf(p), p.z()));
 }
 }
 
@@ -219,21 +253,32 @@ bool Scene::segmentIntersectsSolid(const Vec3& from, const Vec3& to,
                                    Vec3& closest, Vec3& normal) const {
     Vec3 ignoredClosest;
     Vec3 ignoredNormal;
-    for (int sample = 1; sample <= 32; ++sample) {
-        const double t = static_cast<double>(sample) / 32.0;
-        const Vec3 point = from + (to - from) * t;
-        if (!insideSolid(point, ignoredClosest, ignoredNormal))
-            continue;
+    if (insideSolid(from, closest, normal))
+        return true;
 
-        Vec3 outside = point;
-        Vec3 inside = point;
-        for (int iteration = 0; iteration < 20; ++iteration) {
-            const Vec3 midpoint = (outside + inside) * 0.5;
-            if (insideSolid(midpoint, ignoredClosest, ignoredNormal))
-                inside = midpoint;
-            else
-                outside = midpoint;
+    const double length = (to - from).norm();
+    const int samples =
+        std::max(32, static_cast<int>(std::ceil(length / 0.05)));
+    double previousT = 0.0;
+    for (int sample = 1; sample <= samples; ++sample) {
+        const double t = static_cast<double>(sample) / samples;
+        const Vec3 point = from + (to - from) * t;
+        if (!insideSolid(point, ignoredClosest, ignoredNormal)) {
+            previousT = t;
+            continue;
         }
+
+        double outsideT = previousT;
+        double insideT = t;
+        for (int iteration = 0; iteration < 20; ++iteration) {
+            const double midpointT = (outsideT + insideT) * 0.5;
+            const Vec3 midpoint = from + (to - from) * midpointT;
+            if (insideSolid(midpoint, ignoredClosest, ignoredNormal))
+                insideT = midpointT;
+            else
+                outsideT = midpointT;
+        }
+        const Vec3 inside = from + (to - from) * insideT;
         return insideSolid(inside, closest, normal);
     }
     return false;

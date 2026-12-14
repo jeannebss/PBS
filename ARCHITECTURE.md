@@ -231,10 +231,13 @@ obstacle; callers own the returned vectors. The renderer does not consume this
 mesh yet; the current 2D renderer remains unchanged until the Eigen 3D renderer
 chapter.
 
-The terrain profile and rock cross-section correspond to the existing analytic
-CPU collision shapes. At this stage, collision queries remain the prior
-side-profile extrusion and are not clipped to the finite render bounds. Sprint
-10 will update and validate finite CPU collision behavior.
+The CPU collision query uses the same finite terrain profile and rock shape,
+extruded only across the scene's z bounds. It returns no terrain or rock
+collision outside the finite x/y/z geometry bounds; the simulation's existing
+box-boundary handling remains responsible for particle confinement. The
+CUDA backend still uses its own analytic scene approximation and has not yet
+been updated to match these finite CPU collision shapes; that follow-up belongs
+to Sprint 14.
 
 ### 3.5 What an implementation must guarantee
 

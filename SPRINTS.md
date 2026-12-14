@@ -281,17 +281,22 @@ extrusion in this sprint; finite CPU collision bounds are addressed in Sprint
 changing the established baseline behavior beyond the intended 3D scene
 bounds.
 
-- [ ] Update Eigen collision and scene queries to use the shared 3D scene
+- [x] Update Eigen collision and scene queries to use the shared 3D scene
   definition.
-- [ ] Add deterministic tests for particle/scene collisions at terrain,
+- [x] Add deterministic tests for particle/scene collisions at terrain,
   obstacle and finite-boundary cases.
-- [ ] Compare the default-scene Eigen run with the recorded baseline and
+- [x] Compare the default-scene Eigen run with the recorded baseline and
   document any intentional differences resulting from finite 3D geometry.
-- [ ] Keep CUDA rendering and CUDA scene changes out of this chapter; record
+- [x] Keep CUDA rendering and CUDA scene changes out of this chapter; record
   any required CUDA scene follow-up for Chapter 3.
 
 **Acceptance:** The Eigen backend uses the shared 3D scene, passes the new
 scene tests, and any baseline differences are measured and documented.
+
+The measured 300-step Eigen output remains identical to the Sprint 2 baseline
+at the recorded precision. CUDA retains its pre-existing analytic scene
+approximation; matching it to the finite CPU geometry is scheduled for Sprint
+14.
 
 ### Chapter 2 — Eigen-only 3D rendering (3 sprints)
 
