@@ -9,6 +9,7 @@
 #include <backends/imgui_impl_glfw.h>
 #include <backends/imgui_impl_opengl3.h>
 
+#include <chrono>
 #include <csignal>
 #include <cstdio>
 #include <cstdlib>
@@ -170,6 +171,9 @@ int App::run() {
     int videoHeight = 0;
     int videoFrames = 0;
     std::vector<unsigned char> videoPixels;
+    double stepMs = 0.0; // smoothed wall time of one simulation step
+    std::size_t waterCount = initialView.waterCount;
+    std::size_t sprayCount = initialView.sprayCount;
 
     while (rendererReady && exitCode == EXIT_SUCCESS &&
            !glfwWindowShouldClose(window)) {
@@ -191,6 +195,9 @@ int App::run() {
         ImGui::SetNextWindowSize(ImVec2(300, 0), ImGuiCond_FirstUseEver);
         ImGui::Begin("Simulation");
         ImGui::Text("FPS: %.1f", ImGui::GetIO().Framerate);
+        ImGui::Text("Step time: %.2f ms", stepMs);
+        ImGui::Text("Water particles: %zu", waterCount);
+        ImGui::Text("Spray particles: %zu", sprayCount);
         ImGui::TextUnformatted(
             "Camera: left-drag orbit, right-drag pan, wheel zoom");
         ImGui::TextUnformatted("Axes: X red, Y green, Z blue");
@@ -237,8 +244,16 @@ int App::run() {
 
         if (backendAvailable && (running || stepRequested)) {
             const int count = running ? substeps : 1;
+            const auto start = std::chrono::steady_clock::now();
             for (int i = 0; i < count; ++i)
                 step();
+            const double ms =
+                std::chrono::duration<double, std::milli>(
+                    std::chrono::steady_clock::now() - start)
+                    .count() /
+                count;
+            // Exponential average so the readout does not flicker.
+            stepMs = stepMs > 0.0 ? 0.9 * stepMs + 0.1 * ms : ms;
             stepRequested = false;
         }
 
@@ -261,6 +276,8 @@ int App::run() {
             break;
         }
 
+        waterCount = simulationView->waterCount;
+        sprayCount = simulationView->sprayCount;
         renderer.draw(*simulationView, framebufferWidth, framebufferHeight);
 
         // Every drawn frame, without the UI, becomes one video frame. A new
