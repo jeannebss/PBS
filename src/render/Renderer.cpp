@@ -111,7 +111,7 @@ void main() {
     gl_Position = viewProjection * vec4(position, 1.0);
     gl_PointSize = particleDiameter > 0.0
         ? clamp(particleDiameter * pointScale / max(gl_Position.w, 0.001),
-                2.0, 20.0)
+                2.0, 80.0)
         : 5.0;
     vertexTint = tint;
     lighting = useLighting ? 0.28 + 0.72 *
@@ -490,7 +490,7 @@ void Renderer::draw(const SimulationView& view, int framebufferWidth,
               static_cast<GLsizei>(cloudPositions.size() / 4), program,
               tintLocation, cloudModeLocation, particleShapeLocation,
               particleDiameterLocation,
-              static_cast<float>(view.cloudSpacing) * 1.2f, cloudOpacity);
+              static_cast<float>(view.cloudSpacing) * 5.f, cloudOpacity);
 }
 
 void Renderer::setCloudOpacity(float opacity) {

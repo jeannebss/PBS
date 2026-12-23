@@ -59,7 +59,7 @@ struct Params {
     // Display only, not used by the backends: a cell's opacity is
     // 1 - exp(-cloudExtinction * density * gridH), times cloudOpacity.
     double cloudExtinction = 6.0;
-    double cloudOpacity = 0.5;
+    double cloudOpacity = 0.04;
 
     Vec3 gravity{0.0, -9.81, 0.0};
 };
