@@ -1,12 +1,8 @@
 # GLFW >= 3.4, for Wayland support.
 #
-# polyscope vendors GLFW 3.3.9, whose Wayland backend is experimental and
-# mutually exclusive with X11 at compile time. 3.4 builds both backends and
+# GLFW 3.4 builds both Wayland and X11 backends and
 # chooses at runtime: Wayland when WAYLAND_DISPLAY is set, X11 otherwise, so
 # X11-only setups keep working.
-#
-# polyscope guards its bundled copy with `if(NOT TARGET glfw)`, so defining the
-# target before add_subdirectory(ThirdParty) makes polyscope adopt this one.
 
 if(TARGET glfw)
     return()
